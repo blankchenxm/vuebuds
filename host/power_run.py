@@ -19,6 +19,11 @@ L); that board has no other supply (no battery, no XM3 battery, nothing on TP24)
 its debug connector; the other board is powered as usual. Both boards connect to the bridge; the
 setting commands go to both (--only-measured: the measured board only), like the real system.
 
+Before the first real measurement (phase 3, hub #113): the current readings have not been checked yet
+(the 12-02 check was voltage / power cycle / 4.3 V refusal on an open VOUT). Once a board is wired,
+record one setting with this script and the same setting once in Nordic's Power Profiler app (close
+this script first: one program per PPK2), and compare the mean current before trusting the numbers.
+
 The debug session is closed by the power cycle (flashing leaves the chip's debug logic on until power
 is removed). Nothing reads RTT here. Results: logs/ppk2/<time>_<label>/ (current_uA.f32,
 summary.json with the setting, the commands, R_STATUS before / after and the frame counts).
