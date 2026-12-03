@@ -33,6 +33,32 @@ python3 -m venv .venv            # Python ≥ 3.10;Windows: python -m venv .venv
 - 按 `q` 或 `Esc` 退出。固件断开连接后会自动复位,viewer 会自动重连。
 - 使用 `--rtt` 前,请先关闭 JLinkRTTViewer,否则两者会抢同一个 RTT 通道。
 
+## 测电流(PPK2,hub #113)
+
+Nordic PPK2 用 Source meter 模式当电池,接一块 V3 的 BT1,录电流。库:IRNAS `ppk2-api`(Nordic 不出 PPK2 的 Python API,
+指向这个库),`requirements.txt` 里固定在提交 `6f5cdcc`。
+
+```bash
+.venv/bin/python ppk2.py list                                  # 找 PPK2
+.venv/bin/python ppk2.py on --mv 3700 --seconds 60             # 开 60 s,每秒打一次平均电流,然后关
+.venv/bin/python ppk2.py cycle --mv 3700 --seconds 10          # 关 2 s 再开(板子重启、退出调试状态)
+.venv/bin/python ppk2.py record --mv 3700 --seconds 300 --label M1
+.venv/bin/python power_run.py --label M2 --setting ring --period 1000   # 一个设置的整个流程(见文件开头)
+```
+
+- **输出上限 4200 mV 写死在 `ppk2.py`**(BT1 只能 3.0–4.2 V,PPK2 能出 5 V),超过直接拒绝,没有参数能绕过;
+  顺序固定:关输出 → Source meter → 设电压 → 开输出。命令结束(包括 Ctrl-C)都会关输出。
+- **被测的板上不能有第二个电源**:不接电池、不接 XM3 的电池、TP24 不接 5 V。
+- 结果在 `logs/ppk2/<时间>_<label>/`(gitignore):`current_uA.f32`(每个采样点,float32 µA,每秒 10 万个)、
+  `summary.json`(电压、时长、设置、固件提交、开始时间、采样数 / 计数器缺口、平均 / 最小 / 最大、每秒平均;
+  `power_run.py` 还记下发的命令、录之前 / 之后的 `R_STATUS`、这段时间存了几张 / 跳了几张)。
+- `power_run.py`:[烧录] → PPK2 关 2 s 再开 → 等桥重新连上 → 发设置命令 → 等几秒 → 录 → `0xB9`;录的时候不读 RTT。
+  `--no-bridge` 只用 PPK2(接电阻验证时)。
+- **电流读数还没核对过**(12-02 只验证了空载 VOUT 的电压、断电再上电、4.3 V 被拒绝)。阶段三接上板子后,
+  先用 `power_run.py` 录一个设置,再用 Nordic 官方的 Power Profiler 软件录同一个设置一次(先关掉脚本,PPK2 同时只能
+  一个程序用),两边平均电流对上了再开始正式测。
+  12-02 空载(VOUT 什么都不接)读到 0.157 µA、全在最低档;接着万用表时是约 4.16 mA,是表那一路耗的电。
+
 ## 日志与排查
 
 每次运行都会把日志写到 `logs/session-<时间>.log`:`[host]` 是电脑端的日志,`[fw]` 是固件 RTT 日志,每行开头都是电脑端的接收时间。
