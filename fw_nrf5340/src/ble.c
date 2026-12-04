@@ -46,6 +46,9 @@ static const struct bt_uuid_128 dataUuid = BT_UUID_INIT_128(UUID_BASE(0x1402));
 static const struct bt_uuid_128 controlUuid = BT_UUID_INIT_128(UUID_BASE(0x1403));
 
 static struct bt_conn *currentConn;
+// Connection interval in use (1.25 ms units, 0: not connected). Read over J-Link after a power
+// measurement (hub #134: macOS does not report it and RTT is not read while measuring).
+volatile uint16_t bleConnIntervalUnits;
 static atomic_t m_connections;   // connections since boot; the current one's number while connected
 static volatile uint32_t m_connId;  // 0 while disconnected
 static void (*bleTimeRequestHook)(uint32_t token, uint64_t rx_us);  // 0xBB (ringcmd.c)
@@ -127,6 +130,24 @@ static const struct bt_data advData[] = {
   BT_DATA_BYTES(BT_DATA_UUID128_ALL, UUID_BASE(0x1400)),
 };
 
+#ifdef CONN_INTERVAL_MS
+/* Build option (hub #134 M8, power measurements only): ask the central for this connection interval.
+ * Apple's accessory rules want max >= min + 15 ms; the supervision timeout is 6 s. */
+static void requestInterval(struct k_work *work)
+{
+  struct bt_conn *conn = currentConn;
+  if (!conn) {
+    return;
+  }
+  uint16_t min = (uint16_t)(CONN_INTERVAL_MS * 4 / 5), max = (uint16_t)((CONN_INTERVAL_MS + 15) * 4 / 5);
+  struct bt_le_conn_param p = BT_LE_CONN_PARAM_INIT(min, max, 0, 600);
+  int err = bt_conn_le_param_update(conn, &p);
+  NRF_LOG_RAW_INFO("%08d [ble] asked for interval %u-%u ms (%d)\n", systemTimeGetMs(), CONN_INTERVAL_MS,
+                   CONN_INTERVAL_MS + 15, err);
+}
+static K_WORK_DELAYABLE_DEFINE(intervalWork, requestInterval);
+#endif
+
 static void mtuExchanged(struct bt_conn *conn, uint8_t err, struct bt_gatt_exchange_params *params)
 {
   NRF_LOG_INFO("ATT MTU exchange %s, MTU %u", err ? "failed" : "done", bt_gatt_get_mtu(conn));
@@ -148,10 +169,18 @@ static void connected(struct bt_conn *conn, uint8_t err)
   m_connId = (uint32_t)atomic_inc(&m_connections) + 1;
   NRF_LOG_RAW_INFO("%08d [ble] connected (connection %u since boot)\n", systemTimeGetMs(), m_connId);
   bt_gatt_exchange_mtu(conn, &mtuParams);  // like nrf_ble_gatt: ask for the largest MTU (498, prj.conf)
+  struct bt_conn_info info;
+  if (bt_conn_get_info(conn, &info) == 0) {
+    bleConnIntervalUnits = (uint16_t)(info.le.interval_us / 1250);
+  }
+#ifdef CONN_INTERVAL_MS
+  k_work_reschedule(&intervalWork, K_SECONDS(6));  // after the stack's own update (5 s)
+#endif
 }
 
 static void disconnected(struct bt_conn *conn, uint8_t reason)
 {
+  bleConnIntervalUnits = 0;
   NRF_LOG_RAW_INFO("%08d [ble] disconnected (0x%02x)\n", systemTimeGetMs(), reason);
   m_connId = 0;  // a frame or reply still going out stops at its next packet
   timesyncDisconnected();
@@ -187,6 +216,7 @@ static K_WORK_DEFINE(controlNotifyWork, controlNotify);
 
 static void paramsUpdated(struct bt_conn *conn, uint16_t interval, uint16_t latency, uint16_t timeout)
 {
+  bleConnIntervalUnits = interval;
   // Same text as fw/ (min, max in ms; host/ble_bench.py parses it). Zephyr reports the one in use.
   NRF_LOG_INFO("Connection interval updated: %d, %d", (5 * interval) / 4, (5 * interval) / 4);
   // fw/ writes 0xFF to the control characteristic here (notified if enabled). Notified from

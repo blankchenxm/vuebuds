@@ -6,6 +6,7 @@ its current (hub #113; Xiaomeng's notes "12.02 硬件讨论-2" §1.4 / §5).
   python ppk2.py off
   python ppk2.py cycle --mv 3700 --seconds 10           # off 2 s, on (the board reboots, debug state cleared), hold 10 s
   python ppk2.py record --mv 3700 --seconds 300 --label M1 --setting "idle, bridge 15 ms"
+  python ppk2.py serve --mv 3700     # output on until "off"; power_run.py --serve records through it
 
 SAFETY
 - The output voltage is capped at MAX_MV = 4200 mV in this file (BT1 takes 3.0-4.2 V; the PPK2 can
@@ -287,6 +288,96 @@ def hold(ppk: PPK2, seconds: float, log=print):
     ppk.stream(seconds, sink)
 
 
+SERVE_PORT = 47913  # localhost only
+
+
+def serve(ppk: PPK2, log_path: pathlib.Path, log=print):
+    """Keep the output on and serve requests from other processes on 127.0.0.1:SERVE_PORT, one JSON
+    line each (hub #134: a V3 board on BT1 only starts with its power key S1, so the output must stay
+    on across runs; opening / closing the PPK2 in each run would switch the board off).
+      {"cmd": "status"}                         -> {"ok", "mv", "on", "last_uA", "t"}
+      {"cmd": "record", "seconds", "out", "meta", "keep_raw"} -> the record() summary
+      {"cmd": "cycle", "off_s"}                 -> output off off_s, on (the board will need S1)
+      {"cmd": "off"}                            -> output off, the server exits
+    Between requests the mean current of every second goes to log_path."""
+    import queue
+    import socketserver
+    reqs = queue.Queue()
+    state = {"last_uA": None, "t": None, "stop": False}
+
+    class Handler(socketserver.StreamRequestHandler):
+        def handle(self):
+            try:
+                req = json.loads(self.rfile.readline().decode("utf-8"))
+            except ValueError:
+                self.wfile.write(b'{"ok": false, "error": "bad json"}\n')
+                return
+            reply = queue.Queue()
+            reqs.put((req, reply))
+            self.wfile.write((json.dumps(reply.get(), default=str) + "\n").encode("utf-8"))
+
+    class Server(socketserver.ThreadingTCPServer):
+        allow_reuse_address = True
+        daemon_threads = True
+
+    srv = Server(("127.0.0.1", SERVE_PORT), Handler)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    logf = open(log_path, "a")
+
+    def to_log(line):
+        state["t"] = datetime.datetime.now().isoformat(timespec="seconds")
+        try:
+            state["last_uA"] = float(line.split("mean")[1].split("µA")[0])
+        except (IndexError, ValueError):
+            pass
+        logf.write(f"{state['t']} {line}\n")
+        logf.flush()
+
+    log(f"[ppk2] serving on 127.0.0.1:{SERVE_PORT}, output ON at {ppk.mv} mV; per-second log {log_path}")
+    try:
+        while not state["stop"]:
+            try:
+                req, reply = reqs.get_nowait()
+            except queue.Empty:
+                hold(ppk, 1.0, log=to_log)
+                continue
+            cmd = req.get("cmd")
+            try:
+                if cmd == "status":
+                    reply.put({"ok": True, "mv": ppk.mv, "on": True, "last_uA": state["last_uA"], "t": state["t"]})
+                elif cmd == "record":
+                    summ = record(ppk, float(req["seconds"]), pathlib.Path(req["out"]), req.get("meta", {}),
+                                  bool(req.get("keep_raw")), log=to_log)
+                    reply.put({"ok": True, "summary": summ})
+                elif cmd == "cycle":
+                    ppk.power_cycle(float(req.get("off_s", 2.0)))
+                    reply.put({"ok": True})
+                elif cmd == "off":
+                    state["stop"] = True
+                    reply.put({"ok": True})
+                else:
+                    reply.put({"ok": False, "error": f"unknown command {cmd}"})
+            except Exception as e:  # keep serving; the output stays as it is
+                reply.put({"ok": False, "error": repr(e)})
+    finally:
+        srv.shutdown()
+        logf.close()
+
+
+def serve_request(req: dict, timeout: float = 900.0) -> dict:
+    """One request to a running `ppk2.py serve` (raises OSError if none is running)."""
+    import socket
+    with socket.create_connection(("127.0.0.1", SERVE_PORT), timeout=timeout) as sock:
+        sock.sendall((json.dumps(req) + "\n").encode("utf-8"))
+        data = b""
+        while not data.endswith(b"\n"):
+            chunk = sock.recv(65536)
+            if not chunk:
+                break
+            data += chunk
+    return json.loads(data.decode("utf-8"))
+
+
 def out_dir_for(label: str, base: Optional[str]) -> pathlib.Path:
     stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
     safe = "".join(ch if ch.isalnum() or ch in "-_." else "_" for ch in label) or "run"
@@ -295,7 +386,7 @@ def out_dir_for(label: str, base: Optional[str]) -> pathlib.Path:
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("command", choices=["list", "on", "off", "cycle", "record"])
+    ap.add_argument("command", choices=["list", "on", "off", "cycle", "record", "serve"])
     ap.add_argument("--port", help="PPK2 serial port (default: the only PPK2)")
     ap.add_argument("--mv", type=int, default=DEFAULT_MV, help=f"output voltage in mV, at most {MAX_MV}")
     ap.add_argument("--seconds", type=float, default=10.0, help="on / cycle: hold time; record: length")
@@ -339,6 +430,9 @@ def main():
                 ppk.log(f"[ppk2] power cycle: off {a.off_s} s")
                 ppk.power_cycle(a.off_s)
                 hold(ppk, a.seconds)
+            elif a.command == "serve":
+                ppk.on()
+                serve(ppk, pathlib.Path(a.out or HERE / "logs" / "ppk2") / "serve.log")
             elif a.command == "record":
                 ppk.on()
                 meta = {"label": a.label, "setting": a.setting, "fw_commit": a.fw_commit or fw_commit()}
