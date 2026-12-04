@@ -59,6 +59,26 @@ Nordic PPK2 用 Source meter 模式当电池,接一块 V3 的 BT1,录电流。�
   一个程序用),两边平均电流对上了再开始正式测。
   12-02 空载(VOUT 什么都不接)读到 0.157 µA、全在最低档;接着万用表时是约 4.16 mA,是表那一路耗的电。
 
+## 不经过桥直连(hub #119)
+
+电脑自带的蓝牙直接连一块或两块 V3。不需要 J-Link,也不改固件。断线后板子会重启,所以推流(`0xB1`)和拍照(`0xB2`)
+要分两次连接。
+
+```bash
+.venv/bin/python direct_test.py scan                            # 列出 "mustard"(macOS 上是这台 Mac 自己编的 UUID)
+.venv/bin/python direct_test.py scan --save v3-left             # 只开一块板时,把它的 UUID 记成 v3-left(没有 J-Link 时用)
+.venv/bin/python direct_test.py speed --board v3-left --label T1                 # 推流 30 s + 取 10 张 VGA JPEG
+.venv/bin/python direct_test.py speed --board v3-left v3-right --label T3        # 两块同时
+.venv/bin/python direct_test.py rtt --board v3-left v3-right --count 300 --state two   # 0xB9 一问一答
+```
+
+- 有 J-Link 时用 `ble_identify.py --boards v3-left v3-right` 对 UUID 更快。
+- 结果在 `logs/direct/<时间>-<label>/result.json`(gitignore,不存图)。每段传输都有 `windows`
+  (`start_wall` / `end_wall`,`time.time()`),用来和同时录的音对时间;`rtt` 另外写 `rtt.jsonl`(`side`、`m1`、`m2`、`b_us`、`state`、`wall`),
+  抖动用 pipeline 仓库的 `scripts/rtt_jitter.py` 算。
+- macOS 拿不到连接间隔和 PHY,通知也是一个一个送上来的,从到达时间估不出连接事件。要看这些就挂上 RTT
+  (`devtools.RttLogger` 不复位地附着),固件会打 `Connection interval updated` / `PHY updated` / `MTU`。
+
 ## 日志与排查
 
 每次运行都会把日志写到 `logs/session-<时间>.log`:`[host]` 是电脑端的日志,`[fw]` 是固件 RTT 日志,每行开头都是电脑端的接收时间。
