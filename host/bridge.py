@@ -167,8 +167,14 @@ class Bridge:
         goes first: the tools that count on a fresh board after X keep working. reboot=False keeps
         the board running (ring, clock, index)."""
         if reboot:
+            slots = [i for i in range(len(self.links)) if mask >> i & 1 and self.links[i].connected]
             self.write(mask, bytes([0xBC]))
-            time.sleep(0.1)  # the write goes out on the next connection event
+            # The board reboots without a disconnect: wait until the bridge sees the link drop (supervision
+            # timeout, 4 s), so a following wait_ready(after=...) sees the new connection, not the dead one.
+            t_end = time.monotonic() + 6.0
+            while slots and time.monotonic() < t_end:
+                slots = [i for i in slots if self.links[i].connected]
+                time.sleep(0.05)
         self._send("X", bytes([mask]))
 
     def wait_ready(self, slots, timeout: float = 30.0, after: float = 0.0) -> bool:

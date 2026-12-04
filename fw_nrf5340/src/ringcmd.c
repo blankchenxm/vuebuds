@@ -252,7 +252,9 @@ static void fetchCommand(const uint8_t *d, uint8_t len)
     queueReply(R_NONE, R_NONE_BAD_ARGS);
     return;
   }
-  if (clockInUse() == SNAPSHOT_CLOCK_BRIDGE && !timesyncHasReference()) {
+  // No bridge reference, and no ring on the board's clock (0xB8 3) either: not synced, as before hub #124
+  // (INTERFACES C2: mode 2 and an unsynced board answer reason 5).
+  if (snapshotRingClock() != SNAPSHOT_CLOCK_LOCAL && !timesyncHasReference()) {
     queueReply(R_NONE, R_NONE_NOT_SYNCED);
     return;
   }
