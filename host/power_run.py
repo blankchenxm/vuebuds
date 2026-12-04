@@ -35,6 +35,7 @@ summary.json with the setting, the commands, R_STATUS before / after and the fra
 import argparse
 import json
 import pathlib
+import shlex
 import subprocess
 import sys
 import time
@@ -124,6 +125,9 @@ def main():
     ap.add_argument("--serve", action="store_true", help="record through a running `ppk2.py serve` (output held on, no power cycle)")
     ap.add_argument("--pin-reset", action="store_true", help="with --serve: reset the measured board by its J-Link reset pin first")
     ap.add_argument("--out", help="base folder (default host/logs/ppk2)")
+    ap.add_argument("--then", action="append", metavar="ARGS",
+                    help="another setting on the same links right after (no reconnect), e.g. "
+                         "--then '--label M4a --setting ring --period 2000'; repeatable; other options are inherited")
     ap.add_argument("--xm3", help="state of XM3 during the recording (free text, into the summary), e.g. 'connected, mic recording'")
     ap.add_argument("--keep-raw", action="store_true")
     a = ap.parse_args()
@@ -234,95 +238,116 @@ def main():
                                       "s_since_power_on": round(time.monotonic() - t_on, 2),
                                       "generation": (st0 or {}).get("generation"),
                                       "rebooted": bool(st0) and st0.get("now_us", 1e12) / 1e6 < time.monotonic() - t_on + 2}
-            targets = [host_name] if a.only_measured else names
+            def run_step(a, out, meta):
+                """Steps 5-7 for one setting on the links already up (`a`: this step's arguments)."""
+                targets = [host_name] if a.only_measured else names
 
-            def send(data, what):
-                meta["commands"].append({"t": round(time.monotonic() - t_on, 3), "what": what, "bytes": data.hex()})
-                ds.send(targets, data)
-                time.sleep(0.3)
+                def send(data, what):
+                    meta["commands"].append({"t": round(time.monotonic() - t_on, 3), "what": what, "bytes": data.hex()})
+                    ds.send(targets, data)
+                    time.sleep(0.3)
 
-            # 5. setting (mode 3: the board's own clock, no bridge reference needed)
-            if a.setting != "idle":
-                send(P.set_format_command(*FORMATS[a.format]), f"0xB3 {a.format}")
-            if a.setting == "idle":
-                send(P.ring_command(0), "0xB8 0 (ring stopped)")
-            elif a.setting in ("ring", "ring-fetch"):
-                send(P.set_exposure_command(None), "0xB6 auto")
-                send(P.ring_local_command(a.period, 0), f"0xB8 3 {a.period}")
-            elif a.setting == "ring-fixed":
-                if a.exposure:
-                    integ, ag, dg = (int(x, 0) for x in a.exposure.split(","))
-                else:
+                # 5. setting (mode 3: the board's own clock, no bridge reference needed)
+                if a.setting != "idle":
+                    send(P.set_format_command(*FORMATS[a.format]), f"0xB3 {a.format}")
+                if a.setting == "idle":
+                    send(P.ring_command(0), "0xB8 0 (ring stopped)")
+                elif a.setting in ("ring", "ring-fetch"):
                     send(P.set_exposure_command(None), "0xB6 auto")
-                    send(P.ring_local_command(a.period, 0), f"0xB8 3 {a.period} (to read the exposure)")
-                    time.sleep(max(3.0, 3 * a.period / 1000))
-                    f = ds.fetch_newest(host_name)
-                    if f is None or f.integration is None:
-                        say("FAIL no frame to read the exposure from")
-                        return 5
-                    integ, ag, dg = f.integration, f.analog_gain, f.digital_gain
-                    send(P.ring_command(0), "0xB8 0")
-                meta["exposure"] = {"integration": integ, "analog_gain": ag, "digital_gain": dg}
-                send(P.set_exposure_command(integ, ag, dg), f"0xB6 fixed {integ},{ag},{dg}")
-                send(P.ring_local_command(a.period, 0), f"0xB8 3 {a.period}")
-            elif a.setting == "timed":
-                send(P.set_exposure_command(None), "0xB6 auto")
-                send(P.timed_command(a.period), f"0xB8 1 {a.period}")
-            time.sleep(a.settle)
+                    send(P.ring_local_command(a.period, 0), f"0xB8 3 {a.period}")
+                elif a.setting == "ring-fixed":
+                    if a.exposure:
+                        integ, ag, dg = (int(x, 0) for x in a.exposure.split(","))
+                    else:
+                        send(P.set_exposure_command(None), "0xB6 auto")
+                        send(P.ring_local_command(a.period, 0), f"0xB8 3 {a.period} (to read the exposure)")
+                        time.sleep(max(3.0, 3 * a.period / 1000))
+                        f = ds.fetch_newest(host_name)
+                        if f is None or f.integration is None:
+                            say("FAIL no frame to read the exposure from")
+                            return 5
+                        integ, ag, dg = f.integration, f.analog_gain, f.digital_gain
+                        send(P.ring_command(0), "0xB8 0")
+                    meta["exposure"] = {"integration": integ, "analog_gain": ag, "digital_gain": dg}
+                    send(P.set_exposure_command(integ, ag, dg), f"0xB6 fixed {integ},{ag},{dg}")
+                    send(P.ring_local_command(a.period, 0), f"0xB8 3 {a.period}")
+                elif a.setting == "timed":
+                    send(P.set_exposure_command(None), "0xB6 auto")
+                    send(P.timed_command(a.period), f"0xB8 1 {a.period}")
+                time.sleep(a.settle)
 
-            # 6. record (the BLE links stay up in their own thread; no RTT, no debugger)
-            before = ds.status(host_name)
-            frames_rx0 = ds.frames_received(host_name)
-            counts0 = ds.frame_counts()
-            say(f"== recording {a.seconds:.0f} s")
-            if a.setting == "ring-fetch":
-                ds.start_pair_fetches(a.fetch_every)
-            try:
-                rec = do_record(a.seconds, out, dict(meta))
-            finally:
-                fetches = ds.stop_pair_fetches() if a.setting == "ring-fetch" else []
+                # 6. record (the BLE links stay up in their own thread; no RTT, no debugger)
+                before = ds.status(host_name)
+                frames_rx0 = ds.frames_received(host_name)
+                counts0 = ds.frame_counts()
+                say(f"== recording {a.seconds:.0f} s")
+                if a.setting == "ring-fetch":
+                    ds.start_pair_fetches(a.fetch_every)
+                try:
+                    rec = do_record(a.seconds, out, dict(meta))
+                finally:
+                    fetches = ds.stop_pair_fetches() if a.setting == "ring-fetch" else []
 
-            # 7. what the board did in the window
-            after = ds.status(host_name)
-            frames_rx = ds.frames_received(host_name) - frames_rx0
-            board_info = {"status_before": before, "status_after": after, "frames_received_in_window": frames_rx,
-                          "fetches": fetches}
-            if before and after:
-                board_info["stored_in_window"] = after["newest_seq"] - before["newest_seq"]
-                board_info["skipped_in_window"] = after["skipped"] - before["skipped"]
-                board_info["expected_in_window"] = round(a.seconds * 1000 / a.period) if a.setting not in ("idle",) else 0
-            rec["board"] = board_info
-            rec["frames_in_window"] = ds.frames_since(counts0)
-            for n, fl in rec["frames_in_window"].items():
-                if fl:
-                    t = sorted(x["transfer_s"] for x in fl)
-                    say(f"   {n}: {len(fl)} frames, transfer median {t[len(t) // 2]} s, max {t[-1]} s, "
-                        f"lost packets {sum(x['lost'] for x in fl)}")
-            rec["links"] = ds.link_info()
-            rec["after_power_on"] = meta["after_power_on"]
-            if a.elf and serial:
-                units = read_interval(serial, pathlib.Path(a.elf).expanduser())
-                rec["interval_ms_measured_board"] = units * 1.25 if units else None
-                say(f"   connection interval of {name} (J-Link, after the recording): "
-                    f"{units * 1.25 if units else 'unknown'} ms")
-            if a.sample_frames and after and after.get("newest_seq"):
-                # C2 (hub #134): brightness and exposure of the last frames; pictures stay on this computer
-                frames = []
-                for seq in range(after["newest_seq"] - a.sample_frames + 1, after["newest_seq"] + 1):
-                    f = ds.fetch_seq(host_name, seq)
-                    if f is None:
-                        continue
-                    (out / f"frame_{seq}.{'jpg' if f.format == P.FORMAT_JPEG else 'raw'}").write_bytes(f.data)
-                    frames.append({"seq": seq, "mean_gray": round(sum(f.pixels) / len(f.pixels), 2),
-                                   "integration": f.integration, "analog_gain": f.analog_gain,
-                                   "digital_gain": f.digital_gain, "bytes": len(f.data)})
-                rec["sample_frames"] = frames
-                say("   frames: " + "; ".join(f"#{x['seq']} gray {x['mean_gray']} intg {x['integration']} "
-                                              f"again {x['analog_gain']} dgain {x['digital_gain']}" for x in frames))
-            (out / "summary.json").write_text(json.dumps(rec, indent=1, ensure_ascii=False, default=str), "utf-8")
-            say(f"== {a.label}: mean {rec['mean_uA']} µA ({rec['mean_mW']} mW); stored "
-                f"{board_info.get('stored_in_window')} / skipped {board_info.get('skipped_in_window')} "
-                f"(expected {board_info.get('expected_in_window')}), frames received {frames_rx} -> {out}")
+                # 7. what the board did in the window
+                after = ds.status(host_name)
+                frames_rx = ds.frames_received(host_name) - frames_rx0
+                board_info = {"status_before": before, "status_after": after, "frames_received_in_window": frames_rx,
+                              "fetches": fetches}
+                if before and after:
+                    board_info["stored_in_window"] = after["newest_seq"] - before["newest_seq"]
+                    board_info["skipped_in_window"] = after["skipped"] - before["skipped"]
+                    board_info["expected_in_window"] = round(a.seconds * 1000 / a.period) if a.setting not in ("idle",) else 0
+                rec["board"] = board_info
+                rec["frames_in_window"] = ds.frames_since(counts0)
+                for n, fl in rec["frames_in_window"].items():
+                    if fl:
+                        t = sorted(x["transfer_s"] for x in fl)
+                        say(f"   {n}: {len(fl)} frames, transfer median {t[len(t) // 2]} s, max {t[-1]} s, "
+                            f"lost packets {sum(x['lost'] for x in fl)}")
+                rec["links"] = ds.link_info()
+                rec["after_power_on"] = meta["after_power_on"]
+                if a.elf and serial:
+                    units = read_interval(serial, pathlib.Path(a.elf).expanduser())
+                    rec["interval_ms_measured_board"] = units * 1.25 if units else None
+                    say(f"   connection interval of {name} (J-Link, after the recording): "
+                        f"{units * 1.25 if units else 'unknown'} ms")
+                if a.sample_frames and after and after.get("newest_seq"):
+                    # C2 (hub #134): brightness and exposure of the last frames; pictures stay on this computer
+                    frames = []
+                    for seq in range(after["newest_seq"] - a.sample_frames + 1, after["newest_seq"] + 1):
+                        f = ds.fetch_seq(host_name, seq)
+                        if f is None:
+                            continue
+                        (out / f"frame_{seq}.{'jpg' if f.format == P.FORMAT_JPEG else 'raw'}").write_bytes(f.data)
+                        frames.append({"seq": seq, "mean_gray": round(sum(f.pixels) / len(f.pixels), 2),
+                                       "integration": f.integration, "analog_gain": f.analog_gain,
+                                       "digital_gain": f.digital_gain, "bytes": len(f.data)})
+                    rec["sample_frames"] = frames
+                    say("   frames: " + "; ".join(f"#{x['seq']} gray {x['mean_gray']} intg {x['integration']} "
+                                                  f"again {x['analog_gain']} dgain {x['digital_gain']}" for x in frames))
+                (out / "summary.json").write_text(json.dumps(rec, indent=1, ensure_ascii=False, default=str), "utf-8")
+                say(f"== {a.label}: mean {rec['mean_uA']} µA ({rec['mean_mW']} mW); stored "
+                    f"{board_info.get('stored_in_window')} / skipped {board_info.get('skipped_in_window')} "
+                    f"(expected {board_info.get('expected_in_window')}), frames received {frames_rx} -> {out}")
+                return 0
+
+            rc = run_step(a, out, meta)
+            # --then: further settings on the same links, no reconnect in between (hub #134 retest with XM3)
+            for k, extra in enumerate(a.then or []):
+                if rc:
+                    return rc
+                sa = ap.parse_args(shlex.split(extra), namespace=argparse.Namespace(**{**vars(a), "label": None}))
+                if not sa.label:
+                    say(f"FAIL --then {extra!r}: needs --label")
+                    return 2
+                ds.send([SIDES[x][1] for x in "LR"], P.ring_command(0))  # stop the ring / timed capture
+                time.sleep(1.0)
+                smeta = {**meta, "label": sa.label, "setting": sa.setting, "xm3": sa.xm3, "format": sa.format,
+                         "period_ms": sa.period, "commands": [],
+                         "same_links_as": a.label, "step": k + 2}
+                say(f"== next setting on the same links: {sa.label} ({sa.setting})")
+                rc = run_step(sa, ppk2.out_dir_for(sa.label, sa.out), smeta)
+            return rc
         finally:
             ds.close(stop_ring=True)
     return 0
