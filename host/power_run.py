@@ -124,6 +124,7 @@ def main():
     ap.add_argument("--serve", action="store_true", help="record through a running `ppk2.py serve` (output held on, no power cycle)")
     ap.add_argument("--pin-reset", action="store_true", help="with --serve: reset the measured board by its J-Link reset pin first")
     ap.add_argument("--out", help="base folder (default host/logs/ppk2)")
+    ap.add_argument("--xm3", help="state of XM3 during the recording (free text, into the summary), e.g. 'connected, mic recording'")
     ap.add_argument("--keep-raw", action="store_true")
     a = ap.parse_args()
 
@@ -138,7 +139,7 @@ def main():
     if a.image and not serial:
         say(f"FAIL no J-Link serial for {name} in {P.V3_LOCAL.name}")
         return 2
-    meta = {"label": a.label, "setting": a.setting, "measured": f"{name} ({host_name})", "format": a.format,
+    meta = {"label": a.label, "setting": a.setting, "xm3": a.xm3, "measured": f"{name} ({host_name})", "format": a.format,
             "period_ms": a.period, "interval_ms": a.interval_ms, "only_measured": a.only_measured,
             "fw_commit": a.fw_commit or ppk2.fw_commit(), "image": a.image, "commands": []}
     out = ppk2.out_dir_for(a.label, a.out)
@@ -272,6 +273,7 @@ def main():
             # 6. record (the BLE links stay up in their own thread; no RTT, no debugger)
             before = ds.status(host_name)
             frames_rx0 = ds.frames_received(host_name)
+            counts0 = ds.frame_counts()
             say(f"== recording {a.seconds:.0f} s")
             if a.setting == "ring-fetch":
                 ds.start_pair_fetches(a.fetch_every)
@@ -290,6 +292,12 @@ def main():
                 board_info["skipped_in_window"] = after["skipped"] - before["skipped"]
                 board_info["expected_in_window"] = round(a.seconds * 1000 / a.period) if a.setting not in ("idle",) else 0
             rec["board"] = board_info
+            rec["frames_in_window"] = ds.frames_since(counts0)
+            for n, fl in rec["frames_in_window"].items():
+                if fl:
+                    t = sorted(x["transfer_s"] for x in fl)
+                    say(f"   {n}: {len(fl)} frames, transfer median {t[len(t) // 2]} s, max {t[-1]} s, "
+                        f"lost packets {sum(x['lost'] for x in fl)}")
             rec["links"] = ds.link_info()
             rec["after_power_on"] = meta["after_power_on"]
             if a.elf and serial:

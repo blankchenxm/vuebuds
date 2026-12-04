@@ -123,6 +123,18 @@ class DirectSession:
             return l.frames[n0] if len(l.frames) > n0 else None
         return self._run(f(), 30)
 
+    def frame_counts(self):
+        return {n: len(l.frames) for n, l in self.links.items()}
+
+    def frames_since(self, counts):
+        """Every frame received on each link since `counts` (frame_counts()): how long it took on the air."""
+        out = {}
+        for n, l in self.links.items():
+            out[n] = [{"frame_id": f.frame_id, "bytes": len(f.data), "packets": f.packets, "lost": f.lost_packets,
+                       "transfer_s": round(f.duration_s, 3), "done": round(f.completed_at, 3)}
+                      for f in l.frames[counts.get(n, 0):]]
+        return out
+
     def link_info(self):
         return [{"board": n, "mtu": l.client.mtu_size if l.client else None,
                  "interval_ms": "chosen by this computer (not reported by macOS)"} for n, l in self.links.items()]
