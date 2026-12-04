@@ -52,8 +52,15 @@ Nordic PPK2 用 Source meter 模式当电池,接一块 V3 的 BT1,录电流。�
 - 结果在 `logs/ppk2/<时间>_<label>/`(gitignore):`current_uA.f32`(每个采样点,float32 µA,每秒 10 万个)、
   `summary.json`(电压、时长、设置、固件提交、开始时间、采样数 / 计数器缺口、平均 / 最小 / 最大、每秒平均;
   `power_run.py` 还记下发的命令、录之前 / 之后的 `R_STATUS`、这段时间存了几张 / 跳了几张)。
-- `power_run.py`:[烧录] → PPK2 关 2 s 再开 → 等桥重新连上 → 发设置命令 → 等几秒 → 录 → `0xB9`;录的时候不读 RTT。
-  `--no-bridge` 只用 PPK2(接电阻验证时)。
+- `power_run.py`(hub #134 起直连,不经桥):[烧录] → PPK2 关 2 s 再开 → 电脑直连两块板 → 发设置命令 → 等几秒 → 录 → `0xB9`;
+  录的时候不读 RTT。`--no-bridge` 只用 PPK2(接电阻验证时)。
+- **V3 只接 BT1 时 PMIC 要按 S1 才开机**,断一次电就要再按一次。所以正式测用常驻的 `ppk2.py serve --mv 3700`
+  (一直开着输出,先设电压再开),`power_run.py --serve` 经它录、不断电;要复位用 `--pin-reset`(J-Link 复位脚)。
+  serve 用 `nohup` 起,和 Claude 会话分开(会话结束时后台进程会被一起停掉,左板就断电了)。
+- 每张收到的图的大小 / 传输时间 / 丢包在 `summary.json` 的 `frames_in_window`;`--xm3` 记 XM3 状态;`--elf` 录完经 J-Link
+  读连接间隔(固件变量 `bleConnIntervalUnits`);`--sample-frames N` 录完取 N 张存在曲线旁边。
+- 计数器缺口(`counter_gaps`)是切量程时计数器那几位读错,不是丢采样,`lost_by_counter` 不要看(hub #134 按官方
+  pc-nrfconnect-ppk 的处理重放过,平均值差 0.0006 %)。
 - **电流读数还没核对过**(12-02 只验证了空载 VOUT 的电压、断电再上电、4.3 V 被拒绝)。阶段三接上板子后,
   先用 `power_run.py` 录一个设置,再用 Nordic 官方的 Power Profiler 软件录同一个设置一次(先关掉脚本,PPK2 同时只能
   一个程序用),两边平均电流对上了再开始正式测。
