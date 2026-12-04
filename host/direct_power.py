@@ -142,6 +142,8 @@ class DirectSession:
     # ---- M3: a pair fetch every N s while recording ----
 
     def start_pair_fetches(self, every_s):
+        self._fetches = []
+        self._fetch_task = None
         async def loop():
             while True:
                 await asyncio.sleep(every_s)
