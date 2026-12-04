@@ -85,6 +85,8 @@
 #define HM0360_REG_MAX_INTG_H               0x2029U
 #define HM0360_REG_MAX_INTG_L               0x202AU
 #define HM0360_REG_MAX_AGAIN                0x202BU
+#define HM0360_REG_FS_60HZ_H                0x203CU  // flicker step 60 Hz, lines (default 0x011C)
+#define HM0360_REG_FS_60HZ_L                0x203DU
 #define HM0360_REG_MAX_DGAIN_H              0x202CU
 #define HM0360_REG_MAX_DGAIN_L              0x202DU
 #define HM0360_REG_T_DAMPING                0x2031U

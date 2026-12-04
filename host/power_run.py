@@ -1,6 +1,10 @@
-"""One power setting on one V3 board, end to end (hub #113; Xiaomeng's notes "12.02 硬件讨论-2" §1.4):
-  [flash] -> debugger off -> PPK2 off 2 s, on -> bridge reconnects -> setting commands -> settle ->
-  record N s (no RTT) -> 0xB9: pictures taken / skipped in the window -> current curve + summary.
+"""One power setting on one V3 board, end to end (hub #113; Xiaomeng's notes "12.02 硬件讨论-2" §1.4;
+direct connection since hub #134):
+  [flash] -> debugger off -> PPK2 off 2 s, on -> this computer connects to both boards directly
+  (direct_power.py; the bridge is released) -> setting commands (ring = 0xB8 3, the board's own clock)
+  -> settle -> record N s (no RTT) -> 0xB9: pictures taken / skipped in the window -> curve + summary.
+  After the power cycle the measured board must show a short uptime (R_STATUS now) and a new clock
+  generation: that the voltage really dropped (summary "after_power_on").
 
   python power_run.py --label M1 --setting idle
   python power_run.py --label M2 --setting ring --format jpeg85 --period 1000
@@ -16,8 +20,8 @@
 
 Wiring (ppk2.py SAFETY): PPK2 VOUT -> BT1 +, GND -> BT1 - of the measured board (--measured, default
 L); that board has no other supply (no battery, no XM3 battery, nothing on TP24). The J-Link stays on
-its debug connector; the other board is powered as usual. Both boards connect to the bridge; the
-setting commands go to both (--only-measured: the measured board only), like the real system.
+its debug connector; the other board is powered as usual. Both boards are connected to this computer;
+the setting commands go to both (--only-measured: the measured board only), like the real system.
 
 Before the first real measurement (phase 3, hub #113): the current readings have not been checked yet
 (the 12-02 check was voltage / power cycle / 4.3 V refusal on an open VOUT). Once a board is wired,
@@ -68,6 +72,22 @@ def flash(serial, image):
     return r.returncode == 0, last, commit
 
 
+NM = "/opt/nordic/ncs/toolchains/322ac893fe/opt/zephyr-sdk/arm-zephyr-eabi/bin/arm-zephyr-eabi-nm"
+
+
+def read_interval(serial, elf):
+    """bleConnIntervalUnits of the measured board over J-Link (read only, after the recording)."""
+    try:
+        out = subprocess.run([NM, str(elf)], capture_output=True, text=True).stdout
+        addr = next(line.split()[0] for line in out.splitlines() if line.endswith(" bleConnIntervalUnits"))
+        r = subprocess.run([str(pathlib.Path.home() / ".local" / "bin" / "nrfutil"), "device", "read", "--serial-number",
+                            serial, "--address", "0x" + addr, "--bytes", "4"], capture_output=True, text=True, timeout=60)
+        word = r.stdout.split(":")[1].split()[0]  # 32-bit little-endian word
+        return int(word, 16) & 0xFFFF
+    except (StopIteration, IndexError, ValueError, OSError, subprocess.SubprocessError):
+        return None
+
+
 def status_of(ss, board):
     r = ss.status([board])[0]
     return r
@@ -82,7 +102,8 @@ def main():
                          "timed: 0xB8 1 (a picture sent every period)")
     ap.add_argument("--format", choices=sorted(FORMATS), default="jpeg85", help="0xB3 before starting")
     ap.add_argument("--period", type=int, default=1000, help="ms")
-    ap.add_argument("--interval-ms", type=float, default=15.0, help="bridge connection interval (both links)")
+    ap.add_argument("--interval-ms", type=float, default=None,
+                    help="not used for the direct connection (the computer picks it); recorded only")
     ap.add_argument("--fetch-every", type=float, default=10.0, help="ring-fetch: s between pair fetches")
     ap.add_argument("--exposure", help="ring-fixed: INTEGRATION,AGAIN,DGAIN (default: from a fresh ring frame)")
     ap.add_argument("--measured", choices="LR", default="L", help="the board on the PPK2")
@@ -93,10 +114,17 @@ def main():
     ap.add_argument("--seconds", type=float, default=300.0, help="recording length")
     ap.add_argument("--settle", type=float, default=5.0, help="s between the setting commands and the recording")
     ap.add_argument("--off-s", type=float, default=2.0, help="PPK2 off time of the power cycle")
-    ap.add_argument("--ready-timeout", type=float, default=30.0, help="s to wait for the bridge to reconnect")
-    ap.add_argument("--no-bridge", action="store_true", help="PPK2 only: power cycle and record (no board needed)")
+    ap.add_argument("--ready-timeout", type=float, default=40.0, help="s to wait for both boards to be connected")
+    ap.add_argument("--no-bridge", "--no-board", dest="no_bridge", action="store_true",
+                    help="PPK2 only: power cycle and record (no board needed)")
     ap.add_argument("--port", help="PPK2 port")
+    ap.add_argument("--sample-frames", type=int, default=0, help="after recording: fetch the last N ring frames "
+                    "(saved next to the curve), mean gray and exposure registers in the summary")
+    ap.add_argument("--elf", help="zephyr.elf of the measured board's image: read its connection interval over J-Link after recording")
+    ap.add_argument("--serve", action="store_true", help="record through a running `ppk2.py serve` (output held on, no power cycle)")
+    ap.add_argument("--pin-reset", action="store_true", help="with --serve: reset the measured board by its J-Link reset pin first")
     ap.add_argument("--out", help="base folder (default host/logs/ppk2)")
+    ap.add_argument("--xm3", help="state of XM3 during the recording (free text, into the summary), e.g. 'connected, mic recording'")
     ap.add_argument("--keep-raw", action="store_true")
     a = ap.parse_args()
 
@@ -111,19 +139,52 @@ def main():
     if a.image and not serial:
         say(f"FAIL no J-Link serial for {name} in {P.V3_LOCAL.name}")
         return 2
-    meta = {"label": a.label, "setting": a.setting, "measured": f"{name} ({host_name})", "format": a.format,
+    meta = {"label": a.label, "setting": a.setting, "xm3": a.xm3, "measured": f"{name} ({host_name})", "format": a.format,
             "period_ms": a.period, "interval_ms": a.interval_ms, "only_measured": a.only_measured,
             "fw_commit": a.fw_commit or ppk2.fw_commit(), "image": a.image, "commands": []}
     out = ppk2.out_dir_for(a.label, a.out)
 
-    try:
-        ppk = ppk2.PPK2(a.port)
-    except (RuntimeError, OSError, ValueError) as e:
-        say(f"FAIL PPK2: {e}")
-        return 4
-    with ppk:
-        ppk.set_voltage(a.mv)
-        ppk.on()
+    if a.serve:
+        # hub #134: a running `ppk2.py serve` holds the output on (a V3 on BT1 only starts with S1)
+        try:
+            st = ppk2.serve_request({"cmd": "status"}, 10)
+        except OSError as e:
+            say(f"FAIL no ppk2.py serve running: {e}")
+            return 4
+        if not st.get("ok") or st.get("mv") != a.mv:
+            say(f"FAIL ppk2.py serve: {st} (want {a.mv} mV)")
+            return 4
+
+        class Served:
+            mv = a.mv
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+        ppk_ctx = Served()
+    else:
+        try:
+            ppk_ctx = ppk2.PPK2(a.port)
+        except (RuntimeError, OSError, ValueError) as e:
+            say(f"FAIL PPK2: {e}")
+            return 4
+
+    def do_record(seconds, out_dir, meta_):
+        if a.serve:
+            r = ppk2.serve_request({"cmd": "record", "seconds": seconds, "out": str(out_dir), "meta": meta_,
+                                    "keep_raw": a.keep_raw}, seconds + 120)
+            if not r.get("ok"):
+                raise RuntimeError(f"ppk2.py serve record: {r}")
+            return r["summary"]
+        return ppk2.record(ppk_ctx, seconds, out_dir, meta_, a.keep_raw)
+
+    with ppk_ctx as ppk:
+        if not a.serve:
+            ppk.set_voltage(a.mv)
+            ppk.on()
         # 1. flash (the board runs on the PPK2 meanwhile)
         if a.image:
             time.sleep(1.0)
@@ -133,129 +194,137 @@ def main():
             if not ok:
                 return 3
             meta["fw_commit"] = commit or meta["fw_commit"]
-        # 2./3. the flash tool has exited (debug session closed); power cycle clears the debug logic
-        say(f"== PPK2 off {a.off_s} s, on")
+        # 2./3. the flash tool has exited (debug session closed); a power cycle clears the debug logic.
+        # With --serve there is no power cycle (the board would wait for S1): --pin-reset resets the chip
+        # through the J-Link reset pin instead (whether that clears the debug logic: measured, hub #134).
         t_on = time.monotonic()
-        ppk.power_cycle(a.off_s)
+        if a.serve:
+            if a.pin_reset:
+                r = subprocess.run([str(pathlib.Path.home() / ".local" / "bin" / "nrfutil"), "device", "reset",
+                                    "--serial-number", serial or "", "--reset-kind", "RESET_PIN"],
+                                   capture_output=True, text=True)
+                say(f"== pin reset of {name}: {'ok' if r.returncode == 0 else r.stdout[-200:] + r.stderr[-200:]}")
+                meta["reset"] = "pin (nrfutil RESET_PIN), no power cycle"
+                t_on = time.monotonic()
+            else:
+                meta["reset"] = "none (board kept running; PPK2 output held by ppk2.py serve)"
+        else:
+            say(f"== PPK2 off {a.off_s} s, on")
+            ppk.power_cycle(a.off_s)
+            meta["reset"] = f"power cycle (PPK2 off {a.off_s} s)"
 
         if a.no_bridge:
             time.sleep(a.settle)
-            ppk2.record(ppk, a.seconds, out, meta, a.keep_raw)
+            do_record(a.seconds, out, meta)
             return 0
 
-        # 4. bridge
-        import bridge
-        from m2_test import Session
+        # 4. direct (hub #134): this computer connects to both boards itself, as in real use
+        import direct_power
         names = [SIDES[s][1] for s in "LR"]
-        missing = [n for n in names if not P.BOARDS[n].get("address")]
-        if missing:
-            say(f"FAIL no BLE address for {missing} ({P.V3_LOCAL.name})")
-            return 2
-        say(f"== waiting for the bridge to reconnect {name} (interval {a.interval_ms} ms)")
+        say(f"== connecting directly to both boards (measured {name})")
+        ds = direct_power.DirectSession(names, measured=host_name, log=say)
         try:
-            br_ctx = bridge.Bridge(on_text=lambda s, t: None)
-        except (RuntimeError, OSError) as e:
-            say(f"FAIL bridge: {e}")
-            return 4
-        with br_ctx as br:
-            ss = Session(br, names)
-            br.configure([P.BOARDS[n]["address"] for n in names], a.interval_ms)
-            slot = "LR".index(a.measured)
-            if not br.wait_ready([slot], timeout=a.ready_timeout, after=t_on) or not br.wait_ready(range(2), timeout=10):
-                say(f"FAIL boards not ready through the bridge within {a.ready_timeout} s: {br.links}")
+            if not ds.connect(timeout=a.ready_timeout, after=t_on):
+                say(f"FAIL boards not connected within {a.ready_timeout} s")
                 return 4
-            say(f"   ready {time.monotonic() - t_on:.1f} s after power on; links "
-                + ", ".join(f"{l.address} {l.interval_ms} ms" for l in br.links))
-            time.sleep(1.0)
-            ss.sync()
-            board = ss.boards[slot]
-            mask = (1 << slot) if a.only_measured else ss.mask
+            st0 = ds.status(host_name)
+            say(f"   connected {time.monotonic() - t_on:.1f} s after power on; measured board up "
+                f"{(st0 or {}).get('now_us', 0) / 1e6:.1f} s, clock generation {(st0 or {}).get('generation')}")
+            meta["after_power_on"] = {"board_uptime_s": round((st0 or {}).get("now_us", 0) / 1e6, 2),
+                                      "s_since_power_on": round(time.monotonic() - t_on, 2),
+                                      "generation": (st0 or {}).get("generation"),
+                                      "rebooted": bool(st0) and st0.get("now_us", 1e12) / 1e6 < time.monotonic() - t_on + 2}
+            targets = [host_name] if a.only_measured else names
 
             def send(data, what):
                 meta["commands"].append({"t": round(time.monotonic() - t_on, 3), "what": what, "bytes": data.hex()})
-                br.write(mask, data)
+                ds.send(targets, data)
                 time.sleep(0.3)
 
-            # 5. setting
+            # 5. setting (mode 3: the board's own clock, no bridge reference needed)
             if a.setting != "idle":
-                # the ring needs the bridge's reference point (0xB5, every 5 s)
-                t_end = time.monotonic() + 12
-                while time.monotonic() < t_end:
-                    st = status_of(ss, board)
-                    if st and st.get("synced"):
-                        break
-                    time.sleep(0.5)
                 send(P.set_format_command(*FORMATS[a.format]), f"0xB3 {a.format}")
             if a.setting == "idle":
                 send(P.ring_command(0), "0xB8 0 (ring stopped)")
             elif a.setting in ("ring", "ring-fetch"):
                 send(P.set_exposure_command(None), "0xB6 auto")
-                send(P.ring_command(a.period), f"0xB8 2 {a.period}")
+                send(P.ring_local_command(a.period, 0), f"0xB8 3 {a.period}")
             elif a.setting == "ring-fixed":
                 if a.exposure:
                     integ, ag, dg = (int(x, 0) for x in a.exposure.split(","))
                 else:
                     send(P.set_exposure_command(None), "0xB6 auto")
-                    send(P.ring_command(a.period), f"0xB8 2 {a.period} (to read the exposure)")
+                    send(P.ring_local_command(a.period, 0), f"0xB8 3 {a.period} (to read the exposure)")
                     time.sleep(max(3.0, 3 * a.period / 1000))
-                    frames, _, _ = ss.fetch(board, P.fetch_nearest_command(ss.bridge_now()))
-                    if not frames or frames[0][1].integration is None:
+                    f = ds.fetch_newest(host_name)
+                    if f is None or f.integration is None:
                         say("FAIL no frame to read the exposure from")
                         return 5
-                    f = frames[0][1]
                     integ, ag, dg = f.integration, f.analog_gain, f.digital_gain
                     send(P.ring_command(0), "0xB8 0")
                 meta["exposure"] = {"integration": integ, "analog_gain": ag, "digital_gain": dg}
                 send(P.set_exposure_command(integ, ag, dg), f"0xB6 fixed {integ},{ag},{dg}")
-                send(P.ring_command(a.period), f"0xB8 2 {a.period}")
+                send(P.ring_local_command(a.period, 0), f"0xB8 3 {a.period}")
             elif a.setting == "timed":
                 send(P.set_exposure_command(None), "0xB6 auto")
                 send(P.timed_command(a.period), f"0xB8 1 {a.period}")
             time.sleep(a.settle)
 
-            # 6. record (bridge traffic keeps flowing in its thread; no RTT)
-            before = status_of(ss, board)
-            frames_rx0 = sum(1 for k, _ in board.events if k == "frame")
+            # 6. record (the BLE links stay up in their own thread; no RTT, no debugger)
+            before = ds.status(host_name)
+            frames_rx0 = ds.frames_received(host_name)
+            counts0 = ds.frame_counts()
             say(f"== recording {a.seconds:.0f} s")
-            fetches = []
             if a.setting == "ring-fetch":
-                import threading
-                stop = threading.Event()
-
-                def fetcher():
-                    while not stop.wait(a.fetch_every):
-                        t = ss.bridge_now() - 2_000_000
-                        marks = [b.mark() for b in ss.boards]
-                        t0 = time.monotonic()
-                        ss.send(P.fetch_nearest_command(t))
-                        got = [b.wait(m, lambda k, o: k == "frame", 30.0)[1] for b, m in zip(ss.boards, marks)]
-                        fetches.append({"t": round(t0 - t_on, 3), "ok": all(got),
-                                        "s": round(max(g.completed_at for g in got) - t0, 3) if all(got) else None})
-                th = threading.Thread(target=fetcher, daemon=True)
-                th.start()
+                ds.start_pair_fetches(a.fetch_every)
             try:
-                summary_meta = dict(meta)
-                rec = ppk2.record(ppk, a.seconds, out, summary_meta, a.keep_raw)
+                rec = do_record(a.seconds, out, dict(meta))
             finally:
-                if a.setting == "ring-fetch":
-                    stop.set()
-                    th.join(timeout=35)
+                fetches = ds.stop_pair_fetches() if a.setting == "ring-fetch" else []
 
             # 7. what the board did in the window
-            after = status_of(ss, board)
-            frames_rx = sum(1 for k, _ in board.events if k == "frame") - frames_rx0
+            after = ds.status(host_name)
+            frames_rx = ds.frames_received(host_name) - frames_rx0
             board_info = {"status_before": before, "status_after": after, "frames_received_in_window": frames_rx,
                           "fetches": fetches}
             if before and after:
                 board_info["stored_in_window"] = after["newest_seq"] - before["newest_seq"]
                 board_info["skipped_in_window"] = after["skipped"] - before["skipped"]
-                board_info["expected_in_window"] = round(a.seconds * 1000 / a.period) if a.setting != "idle" else 0
+                board_info["expected_in_window"] = round(a.seconds * 1000 / a.period) if a.setting not in ("idle",) else 0
             rec["board"] = board_info
-            rec["links"] = [{"address": l.address, "interval_ms": l.interval_ms, "mtu": l.mtu} for l in br.links]
+            rec["frames_in_window"] = ds.frames_since(counts0)
+            for n, fl in rec["frames_in_window"].items():
+                if fl:
+                    t = sorted(x["transfer_s"] for x in fl)
+                    say(f"   {n}: {len(fl)} frames, transfer median {t[len(t) // 2]} s, max {t[-1]} s, "
+                        f"lost packets {sum(x['lost'] for x in fl)}")
+            rec["links"] = ds.link_info()
+            rec["after_power_on"] = meta["after_power_on"]
+            if a.elf and serial:
+                units = read_interval(serial, pathlib.Path(a.elf).expanduser())
+                rec["interval_ms_measured_board"] = units * 1.25 if units else None
+                say(f"   connection interval of {name} (J-Link, after the recording): "
+                    f"{units * 1.25 if units else 'unknown'} ms")
+            if a.sample_frames and after and after.get("newest_seq"):
+                # C2 (hub #134): brightness and exposure of the last frames; pictures stay on this computer
+                frames = []
+                for seq in range(after["newest_seq"] - a.sample_frames + 1, after["newest_seq"] + 1):
+                    f = ds.fetch_seq(host_name, seq)
+                    if f is None:
+                        continue
+                    (out / f"frame_{seq}.{'jpg' if f.format == P.FORMAT_JPEG else 'raw'}").write_bytes(f.data)
+                    frames.append({"seq": seq, "mean_gray": round(sum(f.pixels) / len(f.pixels), 2),
+                                   "integration": f.integration, "analog_gain": f.analog_gain,
+                                   "digital_gain": f.digital_gain, "bytes": len(f.data)})
+                rec["sample_frames"] = frames
+                say("   frames: " + "; ".join(f"#{x['seq']} gray {x['mean_gray']} intg {x['integration']} "
+                                              f"again {x['analog_gain']} dgain {x['digital_gain']}" for x in frames))
             (out / "summary.json").write_text(json.dumps(rec, indent=1, ensure_ascii=False, default=str), "utf-8")
             say(f"== {a.label}: mean {rec['mean_uA']} µA ({rec['mean_mW']} mW); stored "
                 f"{board_info.get('stored_in_window')} / skipped {board_info.get('skipped_in_window')} "
                 f"(expected {board_info.get('expected_in_window')}), frames received {frames_rx} -> {out}")
+        finally:
+            ds.close(stop_ring=True)
     return 0
 
 
