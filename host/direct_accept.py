@@ -92,11 +92,9 @@ async def wait_frames(link: Link, n0: int, count: int = 1, timeout: float = 15.0
 async def fetch_one(link: Link, cmd: bytes, timeout: float = 15.0):
     """A fetch that returns one frame: (m1, R_FRAME fields or None, frame or None, R_NONE reason)."""
     n0 = len(link.frames)
-    m1, r = await link.request(cmd, protocol.R_FRAME, timeout,
-                               match=None)
-    if r is None:
-        none = [x for x in link.replies if x.kind == protocol.R_NONE and x.received_at >= m1]
-        return m1, None, None, (none[0].fields["reason"] if none else None)
+    m1, r = await link.request(cmd, None, timeout, kinds=(protocol.R_FRAME, protocol.R_NONE))
+    if r is None or r.kind == protocol.R_NONE:
+        return m1, None, None, (r.fields["reason"] if r else None)
     ok = await wait_frames(link, n0, 1, timeout)
     return m1, r.fields, (link.frames[n0] if ok else None), None
 
@@ -348,6 +346,14 @@ async def run_ring3(names, period, seconds, pairs, checks, out, use_rtt):
             windows.append({"what": f"pair {i}", "start_wall": row["start_wall"], "end_wall": row["end_wall"]})
             await asyncio.sleep(0.5)
         res["pairs"] = pr
+        # stop: the frames stay (0xB8 0); check only frames still in the ring (VGA JPEG ~34 KB: ~220 fit)
+        for l in links:
+            await l.request(protocol.ring_command(0), protocol.R_STATUS)
+        in_ring = {}
+        for l in links:
+            _, st = await l.status()
+            in_ring[l.name] = (st.fields["oldest_us"], st.fields["newest_us"]) if st else (0, 0)
+        res["in_ring_after_stop"] = {n: {"oldest_s": round(a / 1e6, 3), "newest_s": round(b / 1e6, 3)} for n, (a, b) in in_ring.items()}
         res["pairs_summary"] = {"pair_s": dist([r.get("pair_s") for r in pr]),
                                 "left_minus_right_capture_ms": dist([r.get("left_minus_right_capture_ms") for r in pr]),
                                 "left_minus_right_arrival_s": dist([r.get("left_minus_right_arrival_s") for r in pr])}
@@ -355,7 +361,10 @@ async def run_ring3(names, period, seconds, pairs, checks, out, use_rtt):
         checked = {}
         for l in links:
             rows = []
-            for k in sorted(random.sample(range(2, int(seconds * 1000 / period) - 2), min(checks, int(seconds * 1000 / period) - 4))):
+            lo, hi = in_ring[l.name]
+            ks = [k for k in range(int(seconds * 1000 / period) + 1)
+                  if lo + period * 1000 <= t0s[l.name] + k * period * 1000 <= hi - period * 1000]
+            for k in sorted(random.sample(ks, min(checks, len(ks)))):
                 t_board = t0s[l.name] + k * period * 1000 + random.randint(-period * 300, period * 300)
                 _, rf, frame, reason = await fetch_one(l, protocol.fetch_nearest_command(t_board))
                 if rf and frame is not None:
@@ -367,8 +376,6 @@ async def run_ring3(names, period, seconds, pairs, checks, out, use_rtt):
                     rows.append({"k": k, "missing": reason})
             checked[l.name] = rows
         res["checked"] = checked
-        for l in links:
-            await l.write(protocol.ring_command(0))
     finally:
         await close_all(links, reboot=True)
         for r in rtts:

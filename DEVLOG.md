@@ -3,6 +3,62 @@
 每个阶段(每个合并进 `main` 的 PR)在这里追加一条,**最新的在最上面**。格式见 `CLAUDE.md` 的"开发日志"一节。
 设计和 TODO 见 Obsidian 笔记 `Vuebuds Hm0360迁移对比.md`。
 
+## 2026-12-03 · 直连电脑的固件：断线不重启、0xBB R_TIME、0xB8 3、0xBC（PR #70，hub #124）
+
+- **阶段**:固件 + 工具(硬件优化计划,"加上直连、桥留着",Xiaomeng 12-03;接口 hub PR #112,INTERFACES C2 / D2)
+- **改了什么**:
+  - `src/ble.c` / `ble.h`:
+    - 断线不再重启,`recycled` 回调里重新广播;每次连接有编号(`bleConnection()`),发帧时连接一变就停;
+    - 连上时把"在协议栈里的通知"计数重置;
+    - `0xBB` 在 `controlWrite()` 第一行取时间,交给 `ringcmd.c`;
+    - 发帧时每个包之后检查有没有 `R_TIME` 要插;
+    - 开机用 `bt_rand` 取钟的代的初值。
+  - `src/main.c`:断线 → 定时拍停、推流暂停(下一个 `0xB1` 继续);`0xBC` → 重启;不再因为数据通知关掉而重启。
+  - `src/timesync.c` / `.h`:
+    - 断线时冻结"桥 − 板子"的换算,重连后旧锚点作废,等桥的新参考点;
+    - 新参考点让换算跳 > 50 ms 时,钟的代 +1;`timesyncHasReference()` 包括冻结的换算。
+  - `src/snapshot.c` / `.h`:
+    - 环的网格通用化:模式 2 是桥的时间、P 的整数倍,模式 3 是板子的钟、T0 + k·P;
+    - 运行中再发 `0xB8 3`:新网格从 ≥ 现在 + 50 ms 的第一个点开始,换网格计数;
+    - T0 太远(> 300 s)时先不挂硬件唤醒;断线停定时拍。
+  - `src/ringcmd.c` / `.h`:
+    - `0xB8 3`;环的索引存板子的钟,`R_STATUS` / `R_FRAME` / `R_NONE` / `0xBA` 按"当前的钟"换算;
+    - `R_TIME` 线程(协作式);`R_STATUS` 55 字节(状态 3、钟的代、网格换过几次 u16);
+    - 任务和回复都带连接编号,断线后作废。
+  - `src/image.c` / `.h`:记录 RTC0 上的拍摄时间(`imageCaptureLocal()`);没对时时帧头 `capture_us` 用 RTC0。
+  - `boards/nrf5340dk_nrf5340_cpuapp.overlay`:`&ipc0 { zephyr,priority = <1 PRIO_COOP>; }`。
+  - `tools/v3_flash.py`:网络核里不是 `net_ipc_radio.hex`(比较前 16 字节)时先烧网络核(hub #119 的新板)。
+  - `host/protocol.py`:`time_command`、`ring_local_command`、`reboot_command`;`R_TIME` / `R_STATUS` 新字段的解析。
+  - `host/bridge.py`:`disconnect()` 默认先发 `0xBC`,所以 `m2_test`、`v3_bringup`、`timed_capture`、`ble_bench` 等照旧拿到刚开机的板子。
+  - `host/direct_test.py`:`Link.request / rtime / status`;断开时可以先发 `0xBC`。**新** `host/direct_accept.py`:`time`、`reconnect`、`ring3`。
+  - `CLAUDE.md` 的"已定的决定"、`fw_nrf5340/README.md`、`host/README.md`。
+- **为什么**:hub #124。直连时没有桥的参考点,原来不能开环、不能按时间取帧;断线就重启,环和钟都丢了。
+- **和原来行为的差别**(都属于 hub #124 / INTERFACES C2 批准的改动,最后一条是 Xiaomeng 12-03 单独选的):
+  - 断线不再重启(`fw/` 和 VueBuds 原来都重启),数据通知关掉也不再重启;
+  - 定时拍断线即停;推流断线后暂停;
+  - 没对时时 `0xB2` 帧头 `capture_us` 从日志计时器(`systemTimeGetUs`)改成 RTC0;
+  - 环的索引从"桥的时间"改成"板子的钟",发出去时换算(经桥时对外给的仍是桥的时间);
+  - `R_STATUS` 从 52 字节变 55 字节(只在末尾加);
+  - IPC 工作队列从可抢占 0 改成协作式 1。
+- **验证**(两块新 V3,VGA,直连 MacBook Air;数字表在 hub #124):
+  - **断线 10 次**(左板,模式 3 每秒 1 张,断开 3.5–29.8 s,其中 3 次断在取帧中):
+    钟的代不变、钟连续(偏移只按约 20 ppm 漂);帧号连续、0 跳过;断线中间的帧按时间取得到、能解码。
+  - **`R_TIME` 每遍 300 s**(环开着、约 1/4–1/2 时间在取帧):
+    - 没在取帧时往返中位 23 ms、95 % 25–38 ms;交给协议栈 − 收到命令中位 0.12 ms;
+    - 偏离直线(只取往返最短 10 %):单块 0.5–1.3 ms,左右合起来最坏 2.6 ms(两块)/ 1.2 ms(两块 + XM3 在录);
+    - 漂移:左约 +19 ppm、右约 +14.5 ppm;
+    - 修 IPC 优先级前,约 1/5 样本往返 0.33–0.4 s。
+  - **模式 3 两块对齐 300 s**:各 301 张、0 跳过;按时间抽 30 张,CRC 30/30 一致、都在半个周期内;
+    两块网格差从 +0.3 ms 到 −1.0 ms(晶振差 4.4 ppm,约 38 分钟到 10 ms);实际拍摄时刻差 −19 ms(两块唤醒到 FVLD 151.7 / 169.7 ms,曝光决定)。
+  - **从缓存取一对 VGA JPEG**:XM3 不在录 2.50 s(左右到达差 1.8 s,Mac 排连接不均);XM3 在录 1.49 s(差 0.05 s)。
+  - XM3 在录的那几遍,录音 0 丢样本、0 块晚到,通话链路没塌(sw-mac)。
+  - 编译:V3L / V3R VGA、开发板 QVGA、Monitor 都没有警告。
+  - **经桥回归**(`m2_test.py` 8 项):**待做**,需要 Xiaomeng 插桥。
+- **遗留 / 下一步**:
+  - 取帧正在传的时候,`R_TIME` 排在已交给协议栈的 10 个包后面(两块 + 慢链路时约 0.37 s,XM3 在录时约 0.17 s);Xiaomeng 12-03 定不改,电脑端不用这些样本。
+  - VGA JPEG q85 约 34 KB,环装约 220 张(1 fps 约 3.7 分钟)。
+  - 板子自己报左右(hub PR #128,`mustardL` / `mustardR`)等合并后再做。
+
 ## 2026-12-03 · 不经过桥直连一块 / 两块 V3 的测速和一问一答脚本（PR #69，hub #119）
 
 - **阶段**:工具(硬件优化计划阶段二,hub #119:"不用桥"这条路行不行)

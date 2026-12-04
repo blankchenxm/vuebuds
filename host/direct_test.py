@@ -89,7 +89,7 @@ class Link:
             self.transfers.append([r.received_at, None])
         self.new_reply.set()
 
-    async def request(self, cmd: bytes, kind: int, timeout: float = 5.0, match=None):
+    async def request(self, cmd: bytes, kind, timeout: float = 5.0, match=None, kinds=()):
         """Write cmd, wait for the first reply of this kind after it (match(reply) -> bool narrows it).
         Returns (time.monotonic() just before the write, reply or None)."""
         n = len(self.replies)
@@ -98,7 +98,7 @@ class Link:
         t_end = m1 + timeout
         while True:
             for r in self.replies[n:]:
-                if r.kind == kind and (match is None or match(r)):
+                if (r.kind == kind or r.kind in kinds) and (match is None or match(r)):
                     return m1, r
             n = len(self.replies)
             left = t_end - time.monotonic()
