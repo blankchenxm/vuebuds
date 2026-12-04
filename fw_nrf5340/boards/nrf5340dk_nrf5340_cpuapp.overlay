@@ -1,3 +1,4 @@
+#include <zephyr/dt-bindings/ipc_service/static_vrings.h>
 /*
  * Camera wiring on the nRF5340 DK (Obsidian note "nrf5340迁移" §2, src/pins.h).
  * Camera I2C on TWIM1 at P0.26 SDA / P0.27 SCL, 100 kHz like fw/. The DK's default
@@ -45,4 +46,12 @@
 
 &qspi {
 	status = "disabled";
+};
+
+/* hub #124: the IPC work queue that brings the network core's HCI packets (BLE writes, notification
+ * completions) defaults to preemptible priority 0, the main thread's priority without time slicing:
+ * while the main thread encodes a ring JPEG (~0.3 s, VGA) nothing arrived over BLE was handled, so
+ * R_TIME round trips took up to 0.4 s. Cooperative, above the BT RX thread (coop 8). */
+&ipc0 {
+	zephyr,priority = <1 PRIO_COOP>;
 };
