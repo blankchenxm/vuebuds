@@ -285,10 +285,85 @@ static bool access(bool write, uint32_t address, uint8_t *p, size_t len)
 // (the bounce buffer and the QSPI are shared).
 K_MUTEX_DEFINE(psramLock);
 
+#ifdef PWR_PSRAM_IDLE
+/*
+ * hub #142 (test only, branch test/idle-floor): between accesses the QSPI is deactivated and
+ * HFCLK192M stopped, PWR_PSRAM_IDLE_MS after the last access (the JPEG encoder writes in small
+ * pieces, so not after every call). PWR_PSRAM_HALFSLEEP: the PSRAM also goes to half sleep (C0h,
+ * keeps the contents); a CE# low pulse wakes it, then tXHS before the next command.
+ * Wake times for the J-Link: psramWakeUsLast / psramWakeUsMax; psramWakes counts them.
+ */
+#ifndef PWR_PSRAM_IDLE_MS
+#define PWR_PSRAM_IDLE_MS 5
+#endif
+#define CMD_HALF_SLEEP 0xC0
+static bool m_idle;
+volatile uint32_t psramWakes, psramWakeUsLast, psramWakeUsMax;
+
+static void qspiIdleNow(void)
+{
+  if (m_idle || !m_inited || !m_present) {
+    return;
+  }
+#ifdef PWR_PSRAM_HALFSLEEP
+  cinstr(CMD_HALF_SLEEP, NRF_QSPI_CINSTR_LEN_1B, NULL, NULL);
+#endif
+  nrf_clock_hfclk_div_t div = clockEnter();
+  nrfx_qspi_deactivate();
+  clockLeave(div);
+  nrf_clock_task_trigger(NRF_CLOCK, NRF_CLOCK_TASK_HFCLK192MSTOP);
+  m_idle = true;
+}
+
+static void qspiWake(void)
+{
+  if (!m_idle) {
+    return;
+  }
+  uint32_t t0 = k_cycle_get_32();
+  nrf_clock_event_clear(NRF_CLOCK, NRF_CLOCK_EVENT_HFCLK192MSTARTED);
+  nrf_clock_task_trigger(NRF_CLOCK, NRF_CLOCK_TASK_HFCLK192MSTART);
+  for (int i = 0; i < 1000 && !nrf_clock_event_check(NRF_CLOCK, NRF_CLOCK_EVENT_HFCLK192MSTARTED); i++) {
+    k_busy_wait(1);
+  }
+  nrf_clock_hfclk_div_t div = clockEnter();
+  nrfx_qspi_activate(true);
+  clockLeave(div);
+#ifdef PWR_PSRAM_HALFSLEEP
+  // Half sleep exit: CE# low >= tXPHS (60 ns), then tXHS (150 us) before the next command. A
+  // 1-byte read-ID-style custom instruction gives the CE# pulse.
+  cinstr(0x00, NRF_QSPI_CINSTR_LEN_1B, NULL, NULL);
+  k_busy_wait(150);
+#endif
+  m_idle = false;
+  uint32_t us = k_cyc_to_us_ceil32(k_cycle_get_32() - t0);
+  psramWakes++;
+  psramWakeUsLast = us;
+  if (us > psramWakeUsMax) {
+    psramWakeUsMax = us;
+  }
+}
+
+static void idleWork(struct k_work *w)
+{
+  k_mutex_lock(&psramLock, K_FOREVER);
+  qspiIdleNow();
+  k_mutex_unlock(&psramLock);
+}
+static K_WORK_DELAYABLE_DEFINE(m_idle_work, idleWork);
+#define ACCESS_BEGIN() qspiWake()
+#define ACCESS_END() k_work_reschedule(&m_idle_work, K_MSEC(PWR_PSRAM_IDLE_MS))
+#else
+#define ACCESS_BEGIN() do {} while (0)
+#define ACCESS_END() do {} while (0)
+#endif
+
 bool psramWrite(uint32_t address, const void *data, size_t len)
 {
   k_mutex_lock(&psramLock, K_FOREVER);
+  ACCESS_BEGIN();
   bool ok = access(true, address, (uint8_t *)data, len);
+  ACCESS_END();
   k_mutex_unlock(&psramLock);
   return ok;
 }
@@ -296,7 +371,9 @@ bool psramWrite(uint32_t address, const void *data, size_t len)
 bool psramRead(uint32_t address, void *data, size_t len)
 {
   k_mutex_lock(&psramLock, K_FOREVER);
+  ACCESS_BEGIN();
   bool ok = access(false, address, data, len);
+  ACCESS_END();
   k_mutex_unlock(&psramLock);
   return ok;
 }
@@ -361,6 +438,17 @@ void psramCheckStart(void)
                      m_check_bad[0], (unsigned)sizeof(m_check_at) / 4 * CHECK_BLOCK, psramStateName(m_state));
   }
 }
+
+#ifdef PWR_LEVEL
+/* hub #142 (test only): no PSRAM at all, the ring uses on-chip RAM. */
+void psramSkip(void)
+{
+  nrf_gpio_pin_set(PSRAM_CSN);
+  nrf_gpio_cfg_output(PSRAM_CSN);
+  m_state = PSRAM_STATE_NO_ID;
+  m_present = false;
+}
+#endif
 
 bool psramCheckFinish(void)
 {

@@ -25,6 +25,12 @@
 #include "timers.h"
 #ifdef BOARD_V3
 #include "pmic.h"
+#ifdef PWR_LEVEL
+#include <hal/nrf_gpio.h>
+#include <nrf53_cpunet_mgmt.h>
+#include "pins.h"
+void psramSkip(void);
+#endif
 #endif
 
 #ifdef CAPTURE_STRESS_US
@@ -239,6 +245,27 @@ int main(void)
   NRF_LOG_RAW_INFO("%08d [mustard] booting... (nRF5340)\n", systemTimeGetMs());
 #endif
   i2cInit();
+#ifdef PWR_LEVEL
+  // hub #142 (test only, branch test/idle-floor): idle-current floor, one part added at a time.
+  //   0: PMIC + camera pins as after cameraProbe() (XSHUTDOWN low, XSLEEP high) + PSRAM CE# high,
+  //      nothing else; network core off (PWR_NET_ON: released, ipc_radio idles without BLE)
+  //   1: + BLE (network core on), ring in on-chip RAM: no PSRAM, no camera probe
+  //   2: + PSRAM boot check, no camera probe
+  nrf_gpio_cfg_output(CAM_XSLEEP);
+  nrf_gpio_pin_set(CAM_XSLEEP);
+  nrf_gpio_cfg_output(CAM_XSHUTDOWN);
+  nrf_gpio_pin_clear(CAM_XSHUTDOWN);
+  NRF_LOG_RAW_INFO("[pwr] PWR_LEVEL %d\n", PWR_LEVEL);
+#if PWR_LEVEL == 0
+  psramSkip();
+#ifdef PWR_NET_ON
+  nrf53_cpunet_enable(true);
+#endif
+  for (;;) {
+    k_sleep(K_FOREVER);
+  }
+#endif
+#endif
 #ifdef HW_TEST
   extern void hwTestRun(void);
   hwTestRun();  // hardware check only (src/hw_test.c): no BLE, no camera application
@@ -248,14 +275,18 @@ int main(void)
 #endif
   // PSRAM boot check (psram.h): write now, read back PSRAM_CHECK_WAIT_MS later without holding
   // up BLE; a picture compressed before then waits for it (image.c).
+#if defined(PWR_LEVEL) && PWR_LEVEL == 1
+  psramSkip();
+#else
   psramCheckStart();
+#endif
   if (psramState() == PSRAM_STATE_WAITING) {
     k_timer_start(&psramCheckTimer, K_MSEC(PSRAM_CHECK_WAIT_MS), K_NO_WAIT);
   } else {
     eventQueuePush(EVENT_PSRAM_CHECK);  // failed at once: set up the ring (in RAM) now
   }
   bleInit();
-#ifdef BOARD_V3
+#if defined(BOARD_V3) && !defined(PWR_LEVEL)
   cameraProbe();  // V3 boards start without a camera module (hub #83): say so in the log
 #endif
   NRF_LOG_RAW_INFO("%08d [mustard] booted\n", systemTimeGetMs());
