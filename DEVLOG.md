@@ -22,14 +22,16 @@
     - 运行中再发 `0xB8 3`:新网格从 ≥ 现在 + 50 ms 的第一个点开始,换网格计数;
     - T0 太远(> 300 s)时先不挂硬件唤醒;断线停定时拍。
   - `src/ringcmd.c` / `.h`:
-    - `0xB8 3`;环的索引存板子的钟,`R_STATUS` / `R_FRAME` / `R_NONE` / `0xBA` 按"当前的钟"换算;
+    - `0xB8 3`;环里每帧存拍下时"环的钟"上的时间(模式 2 桥的、模式 3 板子的,取出前不变)和板子的钟,
+      钟的代变了(桥重启)才用板子的钟重算(`ringRebase`);`R_STATUS` / `R_TIME` 的"现在"按"当前的钟";
+    - 没收到桥的参考点、也没开模式 3 的环时,`0xBA` 照旧回 `R_NONE` 5;
     - `R_TIME` 线程(协作式);`R_STATUS` 55 字节(状态 3、钟的代、网格换过几次 u16);
     - 任务和回复都带连接编号,断线后作废。
   - `src/image.c` / `.h`:记录 RTC0 上的拍摄时间(`imageCaptureLocal()`);没对时时帧头 `capture_us` 用 RTC0。
   - `boards/nrf5340dk_nrf5340_cpuapp.overlay`:`&ipc0 { zephyr,priority = <1 PRIO_COOP>; }`。
   - `tools/v3_flash.py`:网络核里不是 `net_ipc_radio.hex`(比较前 16 字节)时先烧网络核(hub #119 的新板)。
   - `host/protocol.py`:`time_command`、`ring_local_command`、`reboot_command`;`R_TIME` / `R_STATUS` 新字段的解析。
-  - `host/bridge.py`:`disconnect()` 默认先发 `0xBC`,所以 `m2_test`、`v3_bringup`、`timed_capture`、`ble_bench` 等照旧拿到刚开机的板子。
+  - `host/bridge.py`:`disconnect()` 默认先发 `0xBC`、等桥看到这条连接断开(监督超时 4 s)再发 `X`,所以 `m2_test`、`v3_bringup`、`timed_capture`、`ble_bench` 等照旧拿到刚开机的板子。
   - `host/direct_test.py`:`Link.request / rtime / status`;断开时可以先发 `0xBC`。**新** `host/direct_accept.py`:`time`、`reconnect`、`ring3`。
   - `CLAUDE.md` 的"已定的决定"、`fw_nrf5340/README.md`、`host/README.md`。
 - **为什么**:hub #124。直连时没有桥的参考点,原来不能开环、不能按时间取帧;断线就重启,环和钟都丢了。
@@ -37,7 +39,7 @@
   - 断线不再重启(`fw/` 和 VueBuds 原来都重启),数据通知关掉也不再重启;
   - 定时拍断线即停;推流断线后暂停;
   - 没对时时 `0xB2` 帧头 `capture_us` 从日志计时器(`systemTimeGetUs`)改成 RTC0;
-  - 环的索引从"桥的时间"改成"板子的钟",发出去时换算(经桥时对外给的仍是桥的时间);
+  - 环里每帧多存一份板子的钟(索引每帧 +8 B,RAM +4 KB),桥重启(钟的代变)时用它重算桥的时间、不清空环;
   - `R_STATUS` 从 52 字节变 55 字节(只在末尾加);
   - IPC 工作队列从可抢占 0 改成协作式 1。
 - **验证**(两块新 V3,VGA,直连 MacBook Air;数字表在 hub #124):
@@ -53,7 +55,14 @@
   - **从缓存取一对 VGA JPEG**:XM3 不在录 2.50 s(左右到达差 1.8 s,Mac 排连接不均);XM3 在录 1.49 s(差 0.05 s)。
   - XM3 在录的那几遍,录音 0 丢样本、0 块晚到,通话链路没塌(sw-mac)。
   - 编译:V3L / V3R VGA、开发板 QVGA、Monitor 都没有警告。
-  - **经桥回归**(`m2_test.py` 8 项):**待做**,需要 Xiaomeng 插桥。
+  - **经桥回归**(Xiaomeng 插桥,XM3 没连;`m2_test.py --tests 1-8 --period-ms 2000 --duration 300` 和 `3s`):**全部 OK**,
+    CRC 左 82 / 右 89 全部一致;测试 4 存 30 / 30、跳过 0;测试 6 一帧 0.54 / 0.56 s;测试 7 300 s 60 / 60。
+    前两轮没过,查出两个问题并修掉:
+    ① 环里存板子的钟、发出去才换算,同一帧的桥时间会随参考点漂几 µs,正好卡在拍摄时间上的查询翻过去(测试 2),
+       违背"取出前不变",改回存拍下时的环钟时间(`f032bfb`);
+    ② 没开环、没对时的 `0xBA` 回了 2 而不是 5(测试 3s);`Bridge.disconnect()` 发完 `0xBC` 不等就发 `X`,
+       `m2_test` 把头几条命令发给了正在重启的板子(`1f4241f`)。
+  - 最终固件 `1f4241f` 上又直连复查:模式 3 60 s 两块各 61 张、0 跳过、按时间 10 / 10、CRC 10 / 10;右板断线 3 次,钟的代不变、帧都在。
 - **遗留 / 下一步**:
   - 取帧正在传的时候,`R_TIME` 排在已交给协议栈的 10 个包后面(两块 + 慢链路时约 0.37 s,XM3 在录时约 0.17 s);Xiaomeng 12-03 定不改,电脑端不用这些样本。
   - VGA JPEG q85 约 34 KB,环装约 220 张(1 fps 约 3.7 分钟)。
