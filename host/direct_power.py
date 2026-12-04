@@ -111,6 +111,18 @@ class DirectSession:
             return l.frames[n0] if len(l.frames) > n0 else None
         return self._run(f(), 30)
 
+    def fetch_seq(self, name, seq):
+        """Ring frame by number (0xBA 3); a Frame or None."""
+        async def f():
+            l = self.links[name]
+            n0 = len(l.frames)
+            await l.write(P.fetch_seq_command(seq))
+            t_end = time.monotonic() + 15
+            while len(l.frames) <= n0 and time.monotonic() < t_end:
+                await asyncio.sleep(0.05)
+            return l.frames[n0] if len(l.frames) > n0 else None
+        return self._run(f(), 30)
+
     def link_info(self):
         return [{"board": n, "mtu": l.client.mtu_size if l.client else None,
                  "interval_ms": "chosen by this computer (not reported by macOS)"} for n, l in self.links.items()]

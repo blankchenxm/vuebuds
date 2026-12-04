@@ -118,6 +118,8 @@ def main():
     ap.add_argument("--no-bridge", "--no-board", dest="no_bridge", action="store_true",
                     help="PPK2 only: power cycle and record (no board needed)")
     ap.add_argument("--port", help="PPK2 port")
+    ap.add_argument("--sample-frames", type=int, default=0, help="after recording: fetch the last N ring frames "
+                    "(saved next to the curve), mean gray and exposure registers in the summary")
     ap.add_argument("--elf", help="zephyr.elf of the measured board's image: read its connection interval over J-Link after recording")
     ap.add_argument("--serve", action="store_true", help="record through a running `ppk2.py serve` (output held on, no power cycle)")
     ap.add_argument("--pin-reset", action="store_true", help="with --serve: reset the measured board by its J-Link reset pin first")
@@ -295,6 +297,20 @@ def main():
                 rec["interval_ms_measured_board"] = units * 1.25 if units else None
                 say(f"   connection interval of {name} (J-Link, after the recording): "
                     f"{units * 1.25 if units else 'unknown'} ms")
+            if a.sample_frames and after and after.get("newest_seq"):
+                # C2 (hub #134): brightness and exposure of the last frames; pictures stay on this computer
+                frames = []
+                for seq in range(after["newest_seq"] - a.sample_frames + 1, after["newest_seq"] + 1):
+                    f = ds.fetch_seq(host_name, seq)
+                    if f is None:
+                        continue
+                    (out / f"frame_{seq}.{'jpg' if f.format == P.FORMAT_JPEG else 'raw'}").write_bytes(f.data)
+                    frames.append({"seq": seq, "mean_gray": round(sum(f.pixels) / len(f.pixels), 2),
+                                   "integration": f.integration, "analog_gain": f.analog_gain,
+                                   "digital_gain": f.digital_gain, "bytes": len(f.data)})
+                rec["sample_frames"] = frames
+                say("   frames: " + "; ".join(f"#{x['seq']} gray {x['mean_gray']} intg {x['integration']} "
+                                              f"again {x['analog_gain']} dgain {x['digital_gain']}" for x in frames))
             (out / "summary.json").write_text(json.dumps(rec, indent=1, ensure_ascii=False, default=str), "utf-8")
             say(f"== {a.label}: mean {rec['mean_uA']} µA ({rec['mean_mW']} mW); stored "
                 f"{board_info.get('stored_in_window')} / skipped {board_info.get('skipped_in_window')} "
