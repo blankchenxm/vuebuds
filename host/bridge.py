@@ -6,7 +6,8 @@ Frames (little endian):
       'I'  identify
       'C'  [interval u16, 1.25 ms units][n][n x (addr type u8, address 6 B LSB first)]
       'W'  [slot mask][bytes]  write to the control characteristic (0xB1 stream, 0xB2 picture)
-      'X'  [slot mask]         disconnect (the boards reboot; the bridge reconnects)
+      'X'  [slot mask]         disconnect (the bridge reconnects); Bridge.disconnect() sends 0xBC first,
+                               so the boards reboot as before hub #124
       'T'  [slot mask][delay ms u16][command]  timed command: T = newest anchor point + delay on
                                the bridge's clock, the same T for all boards (0xB7 = picture at T)
       'Q'  [token u32]         bridge time (PC <-> bridge clock sync)
@@ -161,7 +162,13 @@ class Bridge:
                 best = (offset, rtt)
         return (best[0], best[1], n) if best else None
 
-    def disconnect(self, mask: int):
+    def disconnect(self, mask: int, reboot: bool = True):
+        """Drop the boards. Since hub #124 a disconnect no longer reboots a board, so by default 0xBC
+        goes first: the tools that count on a fresh board after X keep working. reboot=False keeps
+        the board running (ring, clock, index)."""
+        if reboot:
+            self.write(mask, bytes([0xBC]))
+            time.sleep(0.1)  # the write goes out on the next connection event
         self._send("X", bytes([mask]))
 
     def wait_ready(self, slots, timeout: float = 30.0, after: float = 0.0) -> bool:

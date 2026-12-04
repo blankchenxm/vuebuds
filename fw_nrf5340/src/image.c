@@ -21,6 +21,7 @@ static bool m_bench;  // 0xB4: the next frame goes out raw, PNG and JPEG q95 / 9
 static ble_frame_header_t m_header;
 static uint64_t m_capture_us;  // full capture time of the prepared frame
 static bool m_common_clock;
+static uint64_t m_capture_local;  // the same on the board's own clock (RTC0 us)
 
 /* Raw frames: the standard region, row by row out of the capture slot. */
 static size_t readRaw(void *ctx, uint32_t offset, uint8_t *dst, size_t n)
@@ -189,19 +190,27 @@ static bool sendFormat(const camera_frame_t *frame, uint8_t format, uint8_t qual
 void imagePrepare(const camera_frame_t *frame)
 {
   const capture_stats_t *stats = capture_stats();
+  (void)stats;
   memset(&m_header, 0, sizeof(m_header));
   m_header.width = frame->width;
   m_header.height = frame->height;
   // FVLD rise: hardware time (RTC0 capture), on the bridge's clock once it sent a reference.
   uint64_t bridge_us;
-  m_common_clock = timesyncLocalToBridge(timesyncLastFvldUs(), &bridge_us);
+  m_capture_local = timesyncLastFvldUs();
+  m_common_clock = timesyncLocalToBridge(m_capture_local, &bridge_us);
   if (m_common_clock) {
     m_header.capture_us = (uint32_t)bridge_us;
     m_header.flags |= BLE_HEADER_COMMON_CLOCK;
     m_capture_us = bridge_us;
   } else {
-    m_header.capture_us = stats->start_us;
+#ifdef CAPTURE_STRESS_US
+    m_header.capture_us = stats->start_us;  // no RTC0 time sync in these builds
     m_capture_us = stats->start_us;
+#else
+    // The board's own clock (RTC0), the clock R_TIME reports (hub #124; was the log timer's start_us).
+    m_header.capture_us = (uint32_t)m_capture_local;
+    m_capture_us = m_capture_local;
+#endif
   }
   camera_exposure_t e;
   if (cameraReadExposure(&e)) {
@@ -228,6 +237,11 @@ void imageFormat(uint8_t *format, uint8_t *quality)
 {
   *format = m_format;
   *quality = m_quality;
+}
+
+uint64_t imageCaptureLocal(void)
+{
+  return m_capture_local;
 }
 
 bool imageCaptureTime(uint64_t *us)

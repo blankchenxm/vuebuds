@@ -33,6 +33,7 @@ extern void stressTestStart(void);
 
 // Stream builds take either a continuous stream (0xB1) or single / timed pictures (0xB2 / 0xB8) per boot.
 static bool streaming;
+static bool streamPaused;  // disconnected while streaming: no more frames until the next 0xB1
 
 static void processEvent(event_t event)
 {
@@ -42,8 +43,18 @@ static void processEvent(event_t event)
       break;
 
     case EVENT_BLE_DATA_STREAM_STOP:
+      NRF_LOG_RAW_INFO("%08d [ble] data notifications off\n", systemTimeGetMs());
+      break;
+
     case EVENT_BLE_DISCONNECTED:
-      sys_reboot(SYS_REBOOT_COLD);  // fw/: NVIC_SystemReset()
+      // fw/ rebooted here (NVIC_SystemReset). Since hub #124 (INTERFACES C2) the board keeps running:
+      // the ring keeps capturing and storing, clock and index stay; the timed capture (0xB8 1)
+      // stops; a stream (0xB1) pauses after the frame in progress until the next 0xB1.
+      NRF_LOG_RAW_INFO("%08d [main] disconnected: no reboot (0xBC reboots), ring mode %u\n", systemTimeGetMs(),
+                       snapshotMode());
+#ifndef CAMERA_APP_MONITOR
+      snapshotDisconnected();
+#endif
       break;
 
     case EVENT_CAMERA_STREAM_START:
@@ -51,6 +62,12 @@ static void processEvent(event_t event)
       NRF_LOG_RAW_INFO("%08d [main] Monitor build: BLE streaming is disabled\n", systemTimeGetMs());
       break;
 #endif
+      if (streaming && streamPaused) {
+        streamPaused = false;  // paused by a disconnect: carry on
+        NRF_LOG_RAW_INFO("%08d [main] stream resumed\n", systemTimeGetMs());
+        eventQueuePush(EVENT_CAMERA_READY_NEXT_FRAME);
+        break;
+      }
       if (snapshotActive() && !snapshotHandOver()) {
         // 0xB1 after 0xB2 / 0xB8 only once those are stopped (0xB8 0) and idle (INTERFACES C2).
         NRF_LOG_RAW_INFO("%08d [main] taking pictures (0xB2 / 0xB8): stream start ignored\n", systemTimeGetMs());
@@ -91,8 +108,13 @@ static void processEvent(event_t event)
         imagePrepare(&frame);
         imageSend(&frame);
       }
-      // Sent (or a bad frame, not sent): capture the next one.
-      eventQueuePush(EVENT_CAMERA_READY_NEXT_FRAME);
+      // Sent (or a bad frame, not sent): capture the next one; disconnected: pause until 0xB1.
+      if (bleConnection()) {
+        eventQueuePush(EVENT_CAMERA_READY_NEXT_FRAME);
+      } else {
+        streamPaused = true;
+        NRF_LOG_RAW_INFO("%08d [main] disconnected: stream paused until the next 0xB1\n", systemTimeGetMs());
+      }
       break;
     }
 
@@ -130,6 +152,12 @@ static void processEvent(event_t event)
     case EVENT_BLE_COMMAND: {
       ble_command_t cmd;
       while (bleNextCommand(&cmd)) {
+        if (cmd.data[0] == RINGCMD_REBOOT) {
+          // 0xBC (INTERFACES C2): back to a clean state on request, now that a disconnect does not.
+          NRF_LOG_RAW_INFO("%08d [main] 0xBC: reboot\n", systemTimeGetMs());
+          k_msleep(20);  // let the log line out
+          sys_reboot(SYS_REBOOT_COLD);
+        }
         if (cmd.data[0] == TIMESYNC_CMD_REFERENCE || cmd.data[0] == TIMESYNC_CMD_SNAPSHOT_AT) {
           uint64_t at;
           bool timed = timesyncCommand(&cmd, &at);

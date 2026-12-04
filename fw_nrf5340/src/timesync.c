@@ -47,6 +47,15 @@ static struct {
   uint64_t us;
   uint16_t counter;
 } m_ref;
+/* Bridge minus local at the last anchor of the link that dropped: the conversion carries on with it
+ * while disconnected and after a reconnect until the bridge sends a new reference (INTERFACES C2:
+ * mode 2 keeps going on the last conversion; the new link's event counter starts again). */
+static struct {
+  bool valid;
+  int64_t offset;
+} m_frozen;
+static volatile uint8_t m_generation;  // INTERFACES C2 "钟的代": random at boot, +1 on a jump
+#define JUMP_US 50000  // a new reference this far off the previous conversion is a jump (bridge restart)
 
 static uint64_t ticksToUs(uint64_t ticks)
 {
@@ -149,7 +158,22 @@ void timesyncBleReady(void)
 
 bool timesyncHasReference(void)
 {
-  return m_ref.valid && m_local.valid;
+  return (m_ref.valid && m_local.valid) || m_frozen.valid;
+}
+
+uint8_t timesyncGeneration(void)
+{
+  return m_generation;
+}
+
+void timesyncSetGeneration(uint8_t generation)
+{
+  m_generation = generation;
+}
+
+void timesyncBumpGeneration(void)
+{
+  m_generation++;
 }
 
 /* Bridge time of the local anchor's event: reference + whole intervals (the bridge's clock sets
@@ -162,9 +186,27 @@ static bool bridgeAtLocalAnchor(uint64_t *bridge_us, uint64_t *local_us)
     int16_t events = (int16_t)(m_local.counter - m_ref.counter);
     *bridge_us = m_ref.us + (int64_t)events * m_local.interval_us;
     *local_us = m_local.us;
+  } else if (m_frozen.valid) {
+    ok = true;  // the last link's conversion (a point on it: local 0)
+    *bridge_us = (uint64_t)m_frozen.offset;
+    *local_us = 0;
   }
   k_spin_unlock(&m_lock, key);
   return ok;
+}
+
+void timesyncDisconnected(void)
+{
+  uint64_t b, l;
+  bool ok = bridgeAtLocalAnchor(&b, &l);
+  k_spinlock_key_t key = k_spin_lock(&m_lock);
+  if (ok) {
+    m_frozen.offset = (int64_t)(b - l);
+    m_frozen.valid = true;
+  }
+  m_ref.valid = false;    // its event counter belongs to the link that dropped
+  m_local.valid = false;
+  k_spin_unlock(&m_lock, key);
 }
 
 bool timesyncBridgeToLocal(uint64_t bridge_us, uint64_t *local_us)
@@ -261,9 +303,27 @@ bool timesyncCommand(const ble_command_t *cmd, uint64_t *local_us)
   if ((d[0] != TIMESYNC_CMD_REFERENCE && d[0] != TIMESYNC_CMD_SNAPSHOT_AT) || cmd->len < 11) {
     return false;
   }
+  // A reference that moves the conversion by more than JUMP_US (bridge restarted: its clock starts
+  // at 0 again) makes earlier times incomparable: the clock generation goes up (INTERFACES C2).
+  uint64_t now_l = timesyncLocalUs(), before;
+  bool had = timesyncLocalToBridge(now_l, &before);
+  k_spinlock_key_t key = k_spin_lock(&m_lock);
   m_ref.us = sys_get_le64(&d[1]);
   m_ref.counter = sys_get_le16(&d[9]);
   m_ref.valid = true;
+  k_spin_unlock(&m_lock, key);
+  uint64_t after;
+  if (had && timesyncLocalToBridge(now_l, &after)) {
+    int64_t moved = (int64_t)(after - before);
+    if (moved > JUMP_US || moved < -JUMP_US) {
+      m_generation++;
+      NRF_LOG_RAW_INFO("%08d [sync] reference moved the bridge clock by %d ms: clock generation %u\n",
+                       systemTimeGetMs(), (int32_t)(moved / 1000), m_generation);
+    }
+  }
+  if (m_local.valid) {
+    m_frozen.valid = false;  // live again
+  }
   logOffset();
   if (d[0] != TIMESYNC_CMD_SNAPSHOT_AT || cmd->len < 19) {
     return false;
@@ -282,6 +342,10 @@ bool timesyncCommand(const ble_command_t *cmd, uint64_t *local_us)
 void timesyncBleReady(void) {}
 uint64_t timesyncLocalUs(void) { return 0; }
 bool timesyncHasReference(void) { return false; }
+void timesyncDisconnected(void) {}
+uint8_t timesyncGeneration(void) { return 0; }
+void timesyncSetGeneration(uint8_t generation) {}
+void timesyncBumpGeneration(void) {}
 bool timesyncBridgeToLocal(uint64_t bridge_us, uint64_t *local_us) { return false; }
 bool timesyncLocalToBridge(uint64_t local_us, uint64_t *bridge_us) { return false; }
 uint64_t timesyncLastFvldUs(void) { return 0; }

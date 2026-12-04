@@ -26,7 +26,15 @@
 
 void timesyncBleReady(void);       // after bt_enable(): anchor point reports on
 uint64_t timesyncLocalUs(void);    // controller clock (RTC0), microseconds
+/* A bridge reference was received (on this link, or the last link's conversion kept since a disconnect). */
 bool timesyncHasReference(void);
+/* BT disconnect: keep the current conversion (bridge - local) until the bridge sends a new reference. */
+void timesyncDisconnected(void);
+/* Clock generation (INTERFACES C2): random at boot (timesyncSetGeneration), +1 whenever earlier times
+ * can no longer be compared with new ones (a reference that jumps; ringcmd.c: the clock in use changes). */
+uint8_t timesyncGeneration(void);
+void timesyncSetGeneration(uint8_t generation);
+void timesyncBumpGeneration(void);
 bool timesyncBridgeToLocal(uint64_t bridge_us, uint64_t *local_us);
 bool timesyncLocalToBridge(uint64_t local_us, uint64_t *bridge_us);
 /* RTC0 time of the last FVLD edge (hardware capture), microseconds; read before the next edge. */
