@@ -113,6 +113,9 @@ class PPK2:
         self._api.use_source_meter()
         self.calibrated = self._api.modifiers.get("Calibrated")
         self.hw = self._api.modifiers.get("HW")
+        # calibration as read from the PPK2 (hub #134: compared with Nordic's app, which falls back to the
+        # default for any value that is 0 or -nan; ppk2-api only does that for R)
+        self.modifiers = {k: (dict(v) if isinstance(v, dict) else v) for k, v in self._api.modifiers.items()}
         log(f"[ppk2] {port} serial {self.serial}, HW {self.hw}, calibrated {self.calibrated}; output off, Source meter")
 
     def __enter__(self):
@@ -255,7 +258,7 @@ def record(ppk: PPK2, seconds: float, out_dir: pathlib.Path, meta: dict, keep_ra
         "wall_seconds": round(wall, 3),
         "start": started.isoformat(timespec="seconds"),
         "ppk2": {"serial": ppk.serial, "port": ppk.port, "hw": ppk.hw, "calibrated": ppk.calibrated,
-                 "library": f"ppk2-api @ {LIB_COMMIT[:7]}"},
+                 "library": f"ppk2-api @ {LIB_COMMIT[:7]}", "modifiers": ppk.modifiers},
         "samples": {"got": n, "expected": int(round(wall * SAMPLE_RATE)), "counter_gaps": conv.counter_gaps,
                     "lost_by_counter": conv.lost_samples},
         "mean_uA": round(total / n, 3) if n else None,
