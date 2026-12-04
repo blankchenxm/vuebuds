@@ -43,6 +43,7 @@ void snapshotExposureChanged(void);  // after 0xB6: manual -> wake and stay awak
 
 /*
  * Ring buffer (0xB8 2 <period>): a picture at every multiple of the period on the bridge's clock
+ * (0xB8 3 <period> <T0>: at T0 + k * period on the board's own clock)
  * (hardware wake, timesync.h), stored in the ring (ringcmdStore), not sent. The first start after
  * boot takes one picture at once to start the sensor (not stored). A capture time that comes while
  * the previous picture is still being taken or stored is skipped (snapshotRingSkips). While the
@@ -52,8 +53,17 @@ void snapshotExposureChanged(void);  // after 0xB6: manual -> wake and stay awak
  */
 #define SNAPSHOT_MODE_STOPPED 0
 #define SNAPSHOT_MODE_TIMED 1
-#define SNAPSHOT_MODE_RING 2
-void snapshotRingStart(uint16_t period_ms);  // from stopped / timed, or a new period
+#define SNAPSHOT_MODE_RING 2        // ring on the bridge's clock (0xB8 2)
+#define SNAPSHOT_MODE_RING_LOCAL 3  // ring on the board's own clock (0xB8 3 <period> <T0>, hub #124)
+#define SNAPSHOT_CLOCK_LOCAL 0      // as R_TIME's clock byte (INTERFACES C2)
+#define SNAPSHOT_CLOCK_BRIDGE 1
+#define SNAPSHOT_CLOCK_NONE 0xFF    // no ring started since boot
+/* From stopped / timed, or again while running (new period; mode 3: new grid from the first
+ * T0 + k * P at least ~50 ms ahead). clock: SNAPSHOT_CLOCK_*; t0_us (mode 3, board clock): 0 = now. */
+void snapshotRingStart(uint16_t period_ms, uint8_t clock, uint64_t t0_us);
+uint8_t snapshotRingClock(void);    // clock of the last ring start (kept after a stop)
+uint32_t snapshotGridChanges(void); // new grids while the ring ran, since its start
+void snapshotDisconnected(void);    // BT disconnect: the timed capture stops, the ring goes on
 void snapshotRingDue(void);                  // EVENT_CAMERA_RING_DUE
 void snapshotStop(void);                     // 0xB8 0: timed capture or ring
 uint8_t snapshotMode(void);                  // SNAPSHOT_MODE_*

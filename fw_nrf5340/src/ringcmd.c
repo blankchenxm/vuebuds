@@ -1,3 +1,4 @@
+#include <stddef.h>
 #include <string.h>
 
 #include <zephyr/kernel.h>
@@ -18,30 +19,50 @@
 
 #define TX_STACK 2048
 #define TX_PRIORITY K_PRIO_PREEMPT(5)  // below the main thread (0): capture first
+#define TIME_STACK 1536
+// R_TIME goes out first (INTERFACES C2): above every preemptible thread, so it is not held up by the
+// main thread's encoding; while another thread sends a frame, that thread sends it between packets.
+#define TIME_PRIORITY K_PRIO_COOP(CONFIG_NUM_COOP_PRIORITIES - 1)
 
 typedef enum { JOB_FETCH, JOB_SEND } job_type_t;
 
+// Jobs and replies belong to the connection they came on (bleConnection()): after a disconnect
+// (no reboot since hub #124) the frame going out and the queues are dropped (INTERFACES C2).
 typedef struct {
   uint8_t type;   // job_type_t
   uint8_t mode;   // 0xBA mode
   uint8_t n;
   uint32_t seq;
-  uint64_t t1, t2;
+  uint32_t conn;
+  uint64_t t1, t2;  // on the clock in use when the command came (clockInUse())
 } job_t;
 
 typedef struct {
   uint8_t type;  // R_STATUS: built when sent; R_NONE: reason
   uint8_t reason;
+  uint32_t conn;
 } reply_t;
+
+typedef struct {
+  uint32_t token;
+  uint64_t rx_us;  // board clock
+  uint32_t conn;
+} time_req_t;
 
 K_MSGQ_DEFINE(ringcmdJobs, sizeof(job_t), 4, 4);
 K_MSGQ_DEFINE(ringcmdReplies, sizeof(reply_t), 8, 4);
 K_SEM_DEFINE(ringcmdWake, 0, 64);
+K_MSGQ_DEFINE(ringcmdTimeReqs, sizeof(time_req_t), 8, 4);
+K_SEM_DEFINE(ringcmdTimeWake, 0, 8);
 
 static bool m_inited;
 static uint32_t m_seq;               // ring frame numbers, from 1 (since boot)
 static uint32_t m_period_ms;         // of the last ring start (for "nearest" at the ends)
 static volatile bool m_fetch_busy;   // a 0xBA is queued or going out
+static struct k_spinlock m_clock_lock;
+static uint8_t m_last_clock = SNAPSHOT_CLOCK_NONE;
+static volatile uint8_t m_ring_generation;  // the clock generation the ring's times were stored in
+static void ringTimesCurrent(void);
 
 static uint64_t le64(const uint8_t *p)
 {
@@ -74,7 +95,7 @@ void ringcmdInit(void)
 
 static void queueReply(uint8_t type, uint8_t reason)
 {
-  reply_t r = {type, reason};
+  reply_t r = {type, reason, bleConnection()};
   if (k_msgq_put(&ringcmdReplies, &r, K_NO_WAIT) != 0) {
     NRF_LOG_RAW_INFO("%08d [ringcmd] reply queue full, reply 0x%02x dropped\n", systemTimeGetMs(), type);
     return;
@@ -82,8 +103,9 @@ static void queueReply(uint8_t type, uint8_t reason)
   k_sem_give(&ringcmdWake);
 }
 
-static bool queueJob(const job_t *j)
+static bool queueJob(job_t *j)
 {
+  j->conn = bleConnection();
   if (k_msgq_put(&ringcmdJobs, j, K_NO_WAIT) != 0) {
     return false;
   }
@@ -91,14 +113,55 @@ static bool queueJob(const job_t *j)
   return true;
 }
 
-static bool bridgeNow(uint64_t *now)
+/*
+ * The clock of the times this board gives out (INTERFACES C2, hub #124): the ring's clock once a ring
+ * was started (mode 2: the bridge's, mode 3: the board's own; kept after 0xB8 0 for the frames left),
+ * before that the bridge's once it sent a reference, else the board's. A change of this clock raises
+ * the clock generation. The ring stores each frame's time on the ring's clock as taken at capture
+ * (unchanged until it is fetched, INTERFACES C2) and its board time; when the generation changes
+ * (bridge restart: the reference jumps) the bridge times are worked out again from the board times.
+ */
+static uint8_t clockInUse(void)
 {
-  uint64_t l = timesyncLocalUs();
-  if (timesyncLocalToBridge(l, now)) {
-    return true;
+  uint8_t c = snapshotRingClock();
+  if (c == SNAPSHOT_CLOCK_NONE) {
+    c = timesyncHasReference() ? SNAPSHOT_CLOCK_BRIDGE : SNAPSHOT_CLOCK_LOCAL;
   }
-  *now = l;
-  return false;
+  k_spinlock_key_t key = k_spin_lock(&m_clock_lock);
+  if (m_last_clock != SNAPSHOT_CLOCK_NONE && c != m_last_clock) {
+    timesyncBumpGeneration();
+  }
+  m_last_clock = c;
+  k_spin_unlock(&m_clock_lock, key);
+  ringTimesCurrent();
+  return c;
+}
+
+static uint64_t toClock(uint64_t local_us, uint8_t clock)
+{
+  uint64_t b;
+  if (clock == SNAPSHOT_CLOCK_BRIDGE && timesyncLocalToBridge(local_us, &b)) {
+    return b;
+  }
+  return local_us;
+}
+
+static uint64_t toBridge(uint64_t local_us)
+{
+  return toClock(local_us, SNAPSHOT_CLOCK_BRIDGE);
+}
+
+// Before the ring's times are used or added to: a new clock generation re-bases bridge times.
+static void ringTimesCurrent(void)
+{
+  uint8_t gen = timesyncGeneration();
+  if (gen != m_ring_generation) {
+    if (snapshotRingClock() == SNAPSHOT_CLOCK_BRIDGE && timesyncHasReference()) {
+      ringRebase(toBridge);
+      NRF_LOG_RAW_INFO("%08d [ring] clock generation %u: bridge times worked out again\n", systemTimeGetMs(), gen);
+    }
+    m_ring_generation = gen;
+  }
 }
 
 static uint8_t psramCode(void)
@@ -120,14 +183,13 @@ bool ringcmdStore(const camera_frame_t *frame, bool send)
   if (!imageCodecReady()) {  // the encoders need the frame pool (camera started)
     return false;
   }
-  uint64_t t;
-  if (!imageCaptureTime(&t)) {
-    NRF_LOG_RAW_INFO("%08d [ring] not stored: no time reference\n", systemTimeGetMs());
-    return false;
-  }
+  // Stored on the ring's clock (mode 2: the bridge's, mode 3: the board's) and on the board's.
+  clockInUse();  // re-bases the ring first if the clock generation changed
+  uint64_t local = imageCaptureLocal();
+  uint64_t t = toClock(local, snapshotRingClock());
   const ble_frame_header_t *h = imageHeader();
-  ring_meta_t meta = {.integration = h->integration, .digital_gain = h->digital_gain,
-                      .analog_gain = h->analog_gain, .flags = h->flags | BLE_HEADER_FROM_RING};
+  ring_meta_t meta = {.integration = h->integration, .digital_gain = h->digital_gain, .analog_gain = h->analog_gain,
+                      .flags = (h->flags & ~BLE_HEADER_COMMON_CLOCK) | BLE_HEADER_FROM_RING, .local_us = local};
   uint8_t format, quality;
   imageFormat(&format, &quality);
   uint32_t seq = m_seq + 1, us;
@@ -141,6 +203,7 @@ bool ringcmdStore(const camera_frame_t *frame, bool send)
   m_seq = seq;
   const ring_entry_t *e = ringNewest();
   // host/m2_test.py reads these lines (RTT) to check fetched frames against the stored CRC.
+  // t: on the ring's clock (as R_FRAME gives it).
   NRF_LOG_RAW_INFO("%08d [ring] stored %u t %u.%03u ms: %s%u %u B crc %08x, %s %u us, %u frames %u KB\n",
                    systemTimeGetMs(), seq, (uint32_t)(t / 1000000), (uint32_t)(t / 1000 % 1000), jpeg ? "q" : "raw",
                    jpeg ? quality : 0, e->len, e->crc, jpeg ? "encode + write" : "write", us, ringCount(),
@@ -189,7 +252,9 @@ static void fetchCommand(const uint8_t *d, uint8_t len)
     queueReply(R_NONE, R_NONE_BAD_ARGS);
     return;
   }
-  if (!timesyncHasReference()) {
+  // No bridge reference, and no ring on the board's clock (0xB8 3) either: not synced, as before hub #124
+  // (INTERFACES C2: mode 2 and an unsynced board answer reason 5).
+  if (snapshotRingClock() != SNAPSHOT_CLOCK_LOCAL && !timesyncHasReference()) {
     queueReply(R_NONE, R_NONE_NOT_SYNCED);
     return;
   }
@@ -220,22 +285,29 @@ void ringcmdCommand(const ble_command_t *cmd)
         break;
       }
       uint16_t period = cmd->len >= 4 ? sys_get_le16(d + 2) : 0;
-      if (mode != 2 || period < SNAPSHOT_PERIOD_MIN_MS || period > SNAPSHOT_PERIOD_MAX_MS) {
+      bool ok = (mode == 2 || (mode == 3 && cmd->len >= 12)) && period >= SNAPSHOT_PERIOD_MIN_MS &&
+                period <= SNAPSHOT_PERIOD_MAX_MS;
+      if (!ok) {
         NRF_LOG_RAW_INFO("%08d [ringcmd] bad 0xB8: mode %u, period %u ms (%u bytes)\n", systemTimeGetMs(), mode, period,
                          cmd->len);
         queueReply(R_NONE, R_NONE_BAD_ARGS);
         break;
       }
-      if (!timesyncHasReference()) {
+      // Mode 2: the bridge's clock (needs a reference); mode 3: the board's own (hub #124).
+      uint8_t clock = mode == 3 ? SNAPSHOT_CLOCK_LOCAL : SNAPSHOT_CLOCK_BRIDGE;
+      if (clock == SNAPSHOT_CLOCK_BRIDGE && !timesyncHasReference()) {
         queueReply(R_NONE, R_NONE_NOT_SYNCED);
         break;
       }
       ringcmdInit();
-      if (snapshotMode() != SNAPSHOT_MODE_RING) {
-        ringReset();  // a new start empties the ring
+      uint8_t running = snapshotMode();
+      bool same = (running == SNAPSHOT_MODE_RING && mode == 2) || (running == SNAPSHOT_MODE_RING_LOCAL && mode == 3);
+      if (!same) {
+        ringReset();  // a new start empties the ring (also 2 <-> 3: one ring never mixes clocks)
+        m_ring_generation = timesyncGeneration();
       }
       m_period_ms = period;
-      snapshotRingStart(period);
+      snapshotRingStart(period, clock, mode == 3 ? le64(d + 4) : 0);
       queueReply(R_STATUS, 0);
       break;
     }
@@ -268,8 +340,19 @@ typedef struct __packed {
   uint8_t psram;
   uint8_t synced;
   uint8_t camera;  // CAMERA_STATE_* (hub #92, added at the end: old hosts read the first 51 bytes)
+  uint8_t generation;     // clock generation (hub #124, INTERFACES C2: byte 53)
+  uint16_t grid_changes;  // new ring grids while it ran, since its start (hub #124: placed by fw-mac)
 } status_t;
-BUILD_ASSERT(sizeof(status_t) == 52, "R_STATUS content is 52 bytes (INTERFACES C2)");
+BUILD_ASSERT(sizeof(status_t) == 55, "R_STATUS content is 55 bytes (INTERFACES C2 + grid changes)");
+
+typedef struct __packed {
+  uint32_t token;
+  uint64_t rx_us;  // the 0xBB write arrived (controlWrite)
+  uint64_t tx_us;  // this reply went to the BLE stack
+  uint8_t clock;   // SNAPSHOT_CLOCK_LOCAL / _BRIDGE
+  uint8_t generation;
+} time_reply_t;
+BUILD_ASSERT(sizeof(time_reply_t) == 22, "R_TIME content is 22 bytes (INTERFACES C2)");
 
 typedef struct __packed {
   uint8_t reason;
@@ -303,12 +386,13 @@ static void sendStatus(void)
   imageFormat(&format, &quality);
   s.format = format;
   s.quality = quality;
+  uint8_t clock = clockInUse();
   ringLock();
   s.frames = (uint16_t)ringCount();
   const ring_entry_t *o = ringAt(0), *n = ringNewest();
   if (o) {
     s.oldest_seq = o->seq;
-    s.oldest_us = o->capture_us;
+    s.oldest_us = o->capture_us;  // the ring's clock = the clock in use once a ring was started
     s.newest_seq = n->seq;
     s.newest_us = n->capture_us;
   }
@@ -319,19 +403,23 @@ static void sendStatus(void)
   uint32_t skips = snapshotRingSkips();
   s.skipped = skips > UINT16_MAX ? UINT16_MAX : (uint16_t)skips;
   s.psram = psramCode();
-  uint64_t now;
-  s.synced = bridgeNow(&now);
-  s.now_us = now;
+  s.synced = timesyncHasReference();
+  s.now_us = toClock(timesyncLocalUs(), clock);
   s.camera = cameraState();
+  s.generation = timesyncGeneration();
+  uint32_t grids = snapshotGridChanges();
+  s.grid_changes = grids > UINT16_MAX ? UINT16_MAX : (uint16_t)grids;
   bleSendReply(R_STATUS, &s, sizeof(s));
   NRF_LOG_RAW_INFO("%08d [ringcmd] R_STATUS: state %u, period %u, %u frames (%u..%u), %u/%u KB, skipped %u, "
-                   "overwritten %u, psram %u, synced %u, camera %u\n", systemTimeGetMs(), s.state, s.period, s.frames, s.oldest_seq,
-                   s.newest_seq, s.used_kb, s.total_kb, s.skipped, s.overwritten, s.psram, s.synced, s.camera);
+                   "overwritten %u, psram %u, synced %u, camera %u, clock %u gen %u, grids %u\n", systemTimeGetMs(), s.state,
+                   s.period, s.frames, s.oldest_seq, s.newest_seq, s.used_kb, s.total_kb, s.skipped, s.overwritten, s.psram,
+                   s.synced, s.camera, clock, s.generation, s.grid_changes);
 }
 
 static void sendNone(uint8_t reason)
 {
   none_t r = {.reason = reason};
+  clockInUse();
   ringLock();
   if (ringCount()) {
     r.oldest_us = ringAt(0)->capture_us;
@@ -346,6 +434,9 @@ static void drainReplies(void)
 {
   reply_t r;
   while (k_msgq_get(&ringcmdReplies, &r, K_NO_WAIT) == 0) {
+    if (r.conn != bleConnection()) {
+      continue;  // asked on a connection that has dropped
+    }
     if (r.type == R_STATUS) {
       sendStatus();
     } else {
@@ -384,11 +475,14 @@ static bool sendSeq(uint32_t seq)
     NRF_LOG_RAW_INFO("%08d [ringcmd] frame %u no longer in the ring\n", systemTimeGetMs(), seq);
     return false;
   }
-  frame_reply_t fr = {.seq = c.e.seq, .capture_us = c.e.capture_us, .length = c.e.len};
+  uint8_t clock = clockInUse();
+  uint64_t t = c.e.capture_us;
+  frame_reply_t fr = {.seq = c.e.seq, .capture_us = t, .length = c.e.len};
   ble_frame_header_t h = {
     .width = c.e.width, .height = c.e.height, .format = c.e.format, .quality = c.e.quality, .length = c.e.len,
-    .capture_us = (uint32_t)c.e.capture_us, .frame_id = (uint16_t)c.e.seq, .integration = c.e.integration,
-    .analog_gain = c.e.analog_gain, .digital_gain = c.e.digital_gain, .flags = c.e.flags | BLE_HEADER_FROM_RING,
+    .capture_us = (uint32_t)t, .frame_id = (uint16_t)c.e.seq, .integration = c.e.integration,
+    .analog_gain = c.e.analog_gain, .digital_gain = c.e.digital_gain,
+    .flags = c.e.flags | BLE_HEADER_FROM_RING | (clock == SNAPSHOT_CLOCK_BRIDGE ? BLE_HEADER_COMMON_CLOCK : 0),
   };
   uint32_t t0 = systemTimeGetMs();
   bleLock();
@@ -405,9 +499,10 @@ static void fetch(const job_t *j)
   uint32_t seqs[RINGCMD_RANGE_MAX];
   uint32_t count = 0;
   int reason = -1;
-  uint64_t now;
-  bridgeNow(&now);
-  bool running = snapshotMode() == SNAPSHOT_MODE_RING;
+  uint8_t clock = clockInUse();
+  uint64_t now = toClock(timesyncLocalUs(), clock);
+  uint8_t mode = snapshotMode();
+  bool running = mode == SNAPSHOT_MODE_RING || mode == SNAPSHOT_MODE_RING_LOCAL;
   uint64_t half = (uint64_t)m_period_ms * 500;  // half a period, us
 
   ringLock();
@@ -464,6 +559,9 @@ static void fetch(const job_t *j)
   }
   uint8_t sent = 0;
   for (uint32_t i = 0; i < count; i++) {
+    if (j->conn != bleConnection()) {
+      return;  // disconnected: the rest is dropped, the host asks again
+    }
     if (i > 0) {
       drainReplies();  // other replies between two frames
     }
@@ -486,6 +584,12 @@ static void txThread(void *a, void *b, void *c)
     drainReplies();
     job_t j;
     if (k_msgq_get(&ringcmdJobs, &j, K_NO_WAIT) == 0) {
+      if (j.conn != bleConnection()) {
+        if (j.type == JOB_FETCH) {
+          m_fetch_busy = false;
+        }
+        continue;  // queued on a connection that has dropped
+      }
       if (j.type == JOB_SEND) {
         sendSeq(j.seq);
       } else {
@@ -497,3 +601,56 @@ static void txThread(void *a, void *b, void *c)
   }
 }
 K_THREAD_DEFINE(ringcmdTx, TX_STACK, txThread, NULL, NULL, NULL, TX_PRIORITY, 0, 0);
+
+/* ---------------- R_TIME (0xBB) ---------------- */
+
+// BT RX thread: the write's arrival time is taken in controlWrite (ble.c) before anything else.
+static void timeRequest(uint32_t token, uint64_t rx_us)
+{
+  time_req_t r = {token, rx_us, bleConnection()};
+  if (k_msgq_put(&ringcmdTimeReqs, &r, K_NO_WAIT) == 0) {
+    k_sem_give(&ringcmdTimeWake);
+  }
+}
+
+static bool timePending(void)
+{
+  return k_msgq_num_used_get(&ringcmdTimeReqs) > 0;
+}
+
+static uint8_t m_time_clock;  // of the R_TIME being sent (the data channel is held meanwhile)
+
+// Right before the reply goes to the stack: its send time.
+static void timeFill(uint8_t *packet)
+{
+  uint64_t tx = toClock(timesyncLocalUs(), m_time_clock);
+  sys_put_le64(tx, packet + 3 + offsetof(time_reply_t, tx_us));
+}
+
+// With the data channel held (time thread, or a frame sender between two packets).
+static void timeSendAll(void)
+{
+  time_req_t r;
+  while (k_msgq_get(&ringcmdTimeReqs, &r, K_NO_WAIT) == 0) {
+    if (r.conn != bleConnection()) {
+      continue;
+    }
+    m_time_clock = clockInUse();
+    time_reply_t t = {.token = r.token, .rx_us = toClock(r.rx_us, m_time_clock), .clock = m_time_clock,
+                      .generation = timesyncGeneration()};
+    bleSendReplyFill(R_TIME, &t, sizeof(t), timeFill);
+  }
+}
+
+static void timeThread(void *a, void *b, void *c)
+{
+  bleSetTimeRequestHandler(timeRequest);
+  bleSetPriorityReply(timePending, timeSendAll);
+  for (;;) {
+    k_sem_take(&ringcmdTimeWake, K_FOREVER);
+    bleLock();  // a frame going out sends it between its packets; then nothing is left here
+    timeSendAll();
+    bleUnlock();
+  }
+}
+K_THREAD_DEFINE(ringcmdTime, TIME_STACK, timeThread, NULL, NULL, NULL, TIME_PRIORITY, 0, 0);

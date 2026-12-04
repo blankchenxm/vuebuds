@@ -24,6 +24,10 @@
 // Ring buffer: the next capture time is at least this far ahead when it is armed (the hardware
 // wake needs 3 ms: MCLK 2 ms before XSLEEP, timesync.c).
 #define RING_LEAD_US 5000
+// 0xB8 3 again while the ring runs: the new grid starts at least this far ahead (INTERFACES C2).
+#define RING_REGRID_LEAD_US 50000
+// A capture time further away than this is not armed yet (the hardware wake reaches 400 s ahead).
+#define RING_ARM_MAX_US 300000000ull
 
 typedef enum {
   PIC_REQUEST,  // 0xB2 / 0xB7 (stored in the ring too while the ring runs)
@@ -42,9 +46,15 @@ static picture_kind_t m_kind;  // of the picture in progress
 static volatile bool m_skipped;  // a timed period was skipped since the last timed picture
 static volatile uint32_t m_timed_skips, m_skips_logged;
 static uint32_t m_timed_period_ms, m_timed_taken;
-// Ring buffer (0xB8 2)
+// Ring buffer (0xB8 2: bridge clock, 0xB8 3: the board's own clock)
 static uint32_t m_ring_period_ms;  // 0: off
-static uint64_t m_ring_T;          // bridge time of the armed ring picture
+static uint8_t m_ring_clock = SNAPSHOT_CLOCK_NONE;  // of the last ring start (kept after a stop)
+static uint64_t m_ring_origin;     // grid: origin + k * period on the ring's clock (0 on the bridge's)
+static uint64_t m_ring_lead_us = RING_LEAD_US;  // for the next schedule only
+static uint32_t m_grid_id, m_pic_grid;  // grid of the armed / last armed ring picture
+static uint32_t m_grid_changes;    // new grids while the ring ran (period / T0 changes), since its start
+static uint64_t m_ring_T;          // ring-clock time of the armed ring picture
+static uint64_t m_ring_T_local;    // the same on the board's clock
 static uint64_t m_ring_last_T;     // of the last ring picture taken (0: none since the start / period change)
 static uint32_t m_ring_skips;
 static bool m_ring_send;           // a 0xB2 came during the ring picture in progress: send it too
@@ -52,21 +62,15 @@ static bool m_ring_due_pending;    // fixed exposure: waiting for the due timer
 
 static void request(picture_kind_t kind);
 static void ringSchedule(void);
+static void timedStop(void);
 static bool m_ring_defer_arm;  // RING_EARLY_ARM: ringSchedule() leaves the slot to the caller
 
-static uint64_t bridgeNowUs(void)
-{
-  uint64_t l = timesyncLocalUs(), b;
-  return timesyncLocalToBridge(l, &b) ? b : l;
-}
-
 // Where a ring picture's time went (hub #68 item 2), ms after its capture time T: first FVLD
-// (capture time), capture done, stored. host/ reads these lines.
+// (capture time), capture done, stored. host/ reads these lines. All on the board's clock.
 static void ringTiming(uint64_t T, uint64_t done_us, bool boundary, uint32_t wait_us, bool stored, bool early)
 {
-  uint64_t cap;
-  imageCaptureTime(&cap);
-  uint64_t now = bridgeNowUs();
+  uint64_t cap = imageCaptureLocal();
+  uint64_t now = timesyncLocalUs();
   int32_t fvld = (int32_t)(cap - T) / 1000, done = (int32_t)(done_us - T) / 1000, end = (int32_t)(now - T) / 1000;
   if (early) {
     NRF_LOG_RAW_INFO("%08d [ring] timing: fvld +%d done +%d asleep %s %u us, %s +%d ms (early arm)\n", systemTimeGetMs(),
@@ -182,7 +186,7 @@ void snapshotFrameDone(void)
     cameraArmSlot(SNAPSHOT_SLOT, 0);
     return;
   }
-  uint64_t done_us = bridgeNowUs();
+  uint64_t done_us = timesyncLocalUs();
   bool sleep = m_s2 && !cameraExposureManual();
   // Capture ends ~13 ms (VGA ~28 ms) before the frame boundary, where DPPI pulls XSLEEP low.
   if (ok) {
@@ -198,9 +202,9 @@ void snapshotFrameDone(void)
     cameraSleepOnFrameBoundary();
   }
   picture_kind_t kind = m_kind;
-  uint64_t T = m_ring_T;
-  if (kind == PIC_RING) {
-    m_ring_last_T = T;
+  uint64_t T = m_ring_T_local;
+  if (kind == PIC_RING && m_pic_grid == m_grid_id) {
+    m_ring_last_T = m_ring_T;  // a picture of an earlier grid does not count for this one's skips
   }
 #ifdef RING_EARLY_ARM
   if (kind == PIC_RING && ok && sleep && m_ring_period_ms) {
@@ -305,7 +309,25 @@ bool snapshotActive(void)
 
 uint8_t snapshotMode(void)
 {
-  return m_ring_period_ms ? SNAPSHOT_MODE_RING : (m_timed_period_ms ? SNAPSHOT_MODE_TIMED : SNAPSHOT_MODE_STOPPED);
+  if (m_ring_period_ms) {
+    return m_ring_clock == SNAPSHOT_CLOCK_LOCAL ? SNAPSHOT_MODE_RING_LOCAL : SNAPSHOT_MODE_RING;
+  }
+  return m_timed_period_ms ? SNAPSHOT_MODE_TIMED : SNAPSHOT_MODE_STOPPED;
+}
+
+uint8_t snapshotRingClock(void)
+{
+  return m_ring_clock;
+}
+
+uint32_t snapshotGridChanges(void)
+{
+  return m_grid_changes;
+}
+
+void snapshotDisconnected(void)
+{
+  timedStop();  // 0xB8 1 stops on a disconnect (INTERFACES C2); the ring keeps going
 }
 
 uint16_t snapshotPeriodMs(void)
@@ -421,17 +443,33 @@ void snapshotTimedTick(void)
 
 // ---- ring buffer (0xB8 2, ringcmd.h) ----
 
-void snapshotRingStart(uint16_t period_ms)
+void snapshotRingStart(uint16_t period_ms, uint8_t clock, uint64_t t0_us)
 {
   timedStop();
   bool running = m_ring_period_ms != 0;
   if (!running) {
     m_ring_skips = 0;
+    m_grid_changes = 0;
+  } else {
+    m_grid_changes++;
   }
   m_ring_period_ms = period_ms;
+  m_ring_clock = clock;
   m_ring_last_T = 0;  // no skips counted across a start / period change
-  NRF_LOG_RAW_INFO("%08d [ring] every %u ms on the bridge's clock%s\n", systemTimeGetMs(), period_ms,
-                   running ? " (new period)" : "");
+  m_grid_id++;
+  if (clock == SNAPSHOT_CLOCK_LOCAL) {
+    // Mode 3: T0 + k * P on the board's clock; T0 = 0: start now. Again while running: the new grid
+    // from the first point at least ~50 ms ahead (the picture under way is finished and stored).
+    m_ring_origin = t0_us ? t0_us : timesyncLocalUs() + RING_LEAD_US;
+    m_ring_lead_us = running ? RING_REGRID_LEAD_US : RING_LEAD_US;
+    NRF_LOG_RAW_INFO("%08d [ring] every %u ms from %u ms on the board's clock%s\n", systemTimeGetMs(), period_ms,
+                     (uint32_t)(m_ring_origin / 1000), running ? " (new grid)" : "");
+  } else {
+    m_ring_origin = 0;
+    m_ring_lead_us = RING_LEAD_US;
+    NRF_LOG_RAW_INFO("%08d [ring] every %u ms on the bridge's clock%s\n", systemTimeGetMs(), period_ms,
+                     running ? " (new period)" : "");
+  }
   if (!m_started) {
     request(PIC_WARMUP);  // camera init; the ring starts once the sensor is asleep
     return;
@@ -444,23 +482,26 @@ void snapshotRingStart(uint16_t period_ms)
   }
 }
 
-// Arm the next ring picture: the next multiple of the period on the bridge's clock.
+// Arm the next ring picture: the next grid point (origin + k * period) on the ring's clock.
 static void ringSchedule(void)
 {
   if (!m_ring_period_ms || m_busy || !m_started) {
     return;
   }
-  uint64_t now_l = timesyncLocalUs(), now_b, local;
+  bool bridge = m_ring_clock == SNAPSHOT_CLOCK_BRIDGE;
+  uint64_t now_l = timesyncLocalUs(), now_b = now_l, local;
   uint64_t P = (uint64_t)m_ring_period_ms * 1000;
-  if (!timesyncLocalToBridge(now_l, &now_b)) {
+  if (bridge && !timesyncLocalToBridge(now_l, &now_b)) {
     NRF_LOG_RAW_INFO("%08d [ring] no time reference, retry in 100 ms\n", systemTimeGetMs());
     m_ring_due_pending = false;
     k_timer_start(&m_ring_due_timer, K_MSEC(100), K_NO_WAIT);
     return;
   }
-  uint64_t T = (now_b / P + 1) * P;
-  if (T < now_b + RING_LEAD_US) {
-    T += P;
+  uint64_t earliest = now_b + m_ring_lead_us;
+  m_ring_lead_us = RING_LEAD_US;
+  uint64_t T = m_ring_origin;
+  if (earliest > T) {
+    T += (earliest - T + P - 1) / P * P;
   }
   if (m_ring_last_T && T > m_ring_last_T + P) {
     uint32_t missed = (uint32_t)((T - m_ring_last_T) / P) - 1;
@@ -468,7 +509,19 @@ static void ringSchedule(void)
     NRF_LOG_RAW_INFO("%08d [ring] %u capture time(s) skipped, %u so far\n", systemTimeGetMs(), missed, m_ring_skips);
   }
   m_ring_T = T;
-  timesyncBridgeToLocal(T, &local);
+  if (bridge) {
+    timesyncBridgeToLocal(T, &local);
+  } else {
+    local = T;
+  }
+  if (local > now_l + RING_ARM_MAX_US) {
+    // T0 far ahead: look again later (the due timer comes back here while nothing is armed).
+    m_ring_due_pending = false;
+    k_timer_start(&m_ring_due_timer, K_USEC(local - now_l - RING_ARM_MAX_US / 2), K_NO_WAIT);
+    return;
+  }
+  m_ring_T_local = local;
+  m_pic_grid = m_grid_id;
   m_kind = PIC_RING;
   m_request_ms = systemTimeGetMs() + (uint32_t)((local - now_l) / 1000);
   m_busy = true;

@@ -8,14 +8,18 @@
  *                    write 0xB2: take one picture (not in fw/; see snapshot.h)
  *                    longer writes (0xB3 ...): commands for the main thread (image.c, ringcmd.c)
  *   data packets with flags bit2 are M2 replies [seq, 0x04, type, ...] (ringcmd.h)
- * Like fw/, turning data notifications off or disconnecting reboots the chip.
+ * A disconnect no longer reboots the chip (fw/ did; hub #124, INTERFACES C2 "断线不重启"): the
+ * board advertises again and keeps its ring, clock and index; 0xBC reboots it on request.
  */
 #include <string.h>
 
 #include <zephyr/kernel.h>
+#include <zephyr/sys/atomic.h>
+#include <zephyr/sys/byteorder.h>
 #include <zephyr/sys/util.h>
 #include <zephyr/bluetooth/bluetooth.h>
 #include <zephyr/bluetooth/conn.h>
+#include <zephyr/bluetooth/crypto.h>
 #include <zephyr/bluetooth/gatt.h>
 #include <zephyr/bluetooth/uuid.h>
 
@@ -32,6 +36,7 @@
 #define CMD_STREAM_START 0xB1
 #define CMD_STREAM_STOP 0xB0
 #define CMD_SNAPSHOT 0xB2
+#define CMD_TIME 0xBB  // R_TIME (ringcmd.h): stamped here, on the BT RX thread
 #define NOTIFY_IN_FLIGHT CONFIG_BT_ATT_TX_COUNT
 #define NOTIFY_WAIT_MS 2000  // no notification completed for this long: give up the frame
 
@@ -41,6 +46,11 @@ static const struct bt_uuid_128 dataUuid = BT_UUID_INIT_128(UUID_BASE(0x1402));
 static const struct bt_uuid_128 controlUuid = BT_UUID_INIT_128(UUID_BASE(0x1403));
 
 static struct bt_conn *currentConn;
+static atomic_t m_connections;   // connections since boot; the current one's number while connected
+static volatile uint32_t m_connId;  // 0 while disconnected
+static void (*bleTimeRequestHook)(uint32_t token, uint64_t rx_us);  // 0xBB (ringcmd.c)
+static bool (*m_priorityPending)(void);  // R_TIME waiting (ringcmd.c): sent between a frame's packets
+static void (*m_prioritySend)(void);
 static uint8_t controlValue;
 static uint8_t sequenceNumber;
 static uint8_t packet[CONFIG_BT_L2CAP_TX_MTU];
@@ -69,10 +79,17 @@ static ssize_t controlRead(struct bt_conn *conn, const struct bt_gatt_attr *attr
 static ssize_t controlWrite(struct bt_conn *conn, const struct bt_gatt_attr *attr, const void *buf, uint16_t len,
                             uint16_t offset, uint8_t flags)
 {
+  uint64_t rx_us = timesyncLocalUs();  // first: the time a 0xBB arrived (INTERFACES C2 R_TIME)
   if (offset != 0 || len < 1 || len > BLE_COMMAND_MAX) {
     return BT_GATT_ERR(BT_ATT_ERR_INVALID_ATTRIBUTE_LEN);
   }
   uint8_t cmd = *(const uint8_t *)buf;
+  if (cmd == CMD_TIME) {
+    if (len >= 5 && bleTimeRequestHook) {
+      bleTimeRequestHook(sys_get_le32((const uint8_t *)buf + 1), rx_us);
+    }
+    return len;  // not logged: hosts ask hundreds of times
+  }
   NRF_LOG_INFO("writing to 1403 0x%02x (%u bytes)", cmd, len);
   if (len > 1 || (cmd != CMD_STREAM_START && cmd != CMD_SNAPSHOT && cmd != CMD_STREAM_STOP)) {
     ble_command_t c = {.len = len};
@@ -123,18 +140,40 @@ static void connected(struct bt_conn *conn, uint8_t err)
     return;
   }
   currentConn = bt_conn_ref(conn);
-  NRF_LOG_RAW_INFO("%08d [ble] connected\n", systemTimeGetMs());
+  // Notifications still in the stack when the last link dropped may never complete: start full.
+  k_sem_reset(&notifySlots);
+  for (int i = 0; i < NOTIFY_IN_FLIGHT; i++) {
+    k_sem_give(&notifySlots);
+  }
+  m_connId = (uint32_t)atomic_inc(&m_connections) + 1;
+  NRF_LOG_RAW_INFO("%08d [ble] connected (connection %u since boot)\n", systemTimeGetMs(), m_connId);
   bt_gatt_exchange_mtu(conn, &mtuParams);  // like nrf_ble_gatt: ask for the largest MTU (498, prj.conf)
 }
 
 static void disconnected(struct bt_conn *conn, uint8_t reason)
 {
   NRF_LOG_RAW_INFO("%08d [ble] disconnected (0x%02x)\n", systemTimeGetMs(), reason);
+  m_connId = 0;  // a frame or reply still going out stops at its next packet
+  timesyncDisconnected();
   if (currentConn) {
     bt_conn_unref(currentConn);
     currentConn = NULL;
   }
   eventQueuePush(EVENT_BLE_DISCONNECTED);
+}
+
+// Advertising does not resume by itself after a connection (Zephyr 4: BT_LE_ADV_OPT_CONN): start it
+// again once the connection object is free.
+static void advertise(void);
+static void advertiseAgain(struct k_work *work)
+{
+  advertise();
+}
+static K_WORK_DEFINE(advertiseWork, advertiseAgain);
+
+static void recycled(void)
+{
+  k_work_submit(&advertiseWork);
 }
 
 static void controlNotify(struct k_work *work)
@@ -173,7 +212,19 @@ BT_CONN_CB_DEFINE(connCallbacks) = {
   .le_param_updated = paramsUpdated,
   .le_data_len_updated = dataLenUpdated,
   .le_phy_updated = phyUpdated,
+  .recycled = recycled,
 };
+
+static void advertise(void)
+{
+  int err = bt_le_adv_start(BT_LE_ADV_PARAM(BT_LE_ADV_OPT_CONN, ADV_INTERVAL, ADV_INTERVAL, NULL), advData,
+                            ARRAY_SIZE(advData), NULL, 0);
+  if (err && err != -EALREADY) {
+    NRF_LOG_RAW_INFO("%08d [ble] advertising failed (%d)\n", systemTimeGetMs(), err);
+  } else {
+    NRF_LOG_RAW_INFO("%08d [ble] advertising\n", systemTimeGetMs());
+  }
+}
 
 void bleInit(void)
 {
@@ -183,19 +234,32 @@ void bleInit(void)
     return;
   }
   timesyncBleReady();
-  err = bt_le_adv_start(BT_LE_ADV_PARAM(BT_LE_ADV_OPT_CONN, ADV_INTERVAL, ADV_INTERVAL, NULL), advData,
-                        ARRAY_SIZE(advData), NULL, 0);
-  if (err) {
-    NRF_LOG_RAW_INFO("[ble] advertising failed (%d)\n", err);
-    return;
-  }
+  uint8_t generation = 0;
+  bt_rand(&generation, sizeof(generation));  // INTERFACES C2: the clock generation starts random
+  timesyncSetGeneration(generation);
   bt_addr_le_t addr;
   size_t count = 1;
   bt_id_get(&addr, &count);
   char str[BT_ADDR_LE_STR_LEN];
   bt_addr_le_to_str(&addr, str, sizeof(str));
-  NRF_LOG_RAW_INFO("%08d [ble] address -> %s\n", systemTimeGetMs(), str);
-  NRF_LOG_RAW_INFO("%08d [ble] advertising\n", systemTimeGetMs());
+  NRF_LOG_RAW_INFO("%08d [ble] address -> %s, clock generation %u\n", systemTimeGetMs(), str, generation);
+  advertise();
+}
+
+uint32_t bleConnection(void)
+{
+  return m_connId;
+}
+
+void bleSetTimeRequestHandler(void (*handler)(uint32_t token, uint64_t rx_us))
+{
+  bleTimeRequestHook = handler;
+}
+
+void bleSetPriorityReply(bool (*pending)(void), void (*send)(void))
+{
+  m_priorityPending = pending;
+  m_prioritySend = send;
 }
 
 static bool sendImage(const ble_frame_header_t *header, ble_reader_t read, void *ctx);
@@ -205,17 +269,24 @@ static void notifyDone(struct bt_conn *conn, void *user_data)
   k_sem_give(&notifySlots);
 }
 
-// Queue one packet; waits while NOTIFY_IN_FLIGHT notifications are in the stack.
-static bool sendPacket(uint16_t length)
+// Queue one packet on connection conn_id; waits while NOTIFY_IN_FLIGHT notifications are in the stack.
+// fill (may be NULL) completes the packet right before it goes to the stack (R_TIME's send time).
+static bool sendPacket(uint16_t length, uint32_t conn_id, void (*fill)(uint8_t *packet))
 {
+  if (conn_id == 0 || m_connId != conn_id) {
+    return false;  // disconnected (or a new connection: the rest of this frame is not sent there)
+  }
   if (k_sem_take(&notifySlots, K_MSEC(NOTIFY_WAIT_MS)) != 0) {
     NRF_LOG_RAW_INFO("%08d [ble] no notification completed in %d ms, frame dropped\n", systemTimeGetMs(),
                      NOTIFY_WAIT_MS);
     return false;
   }
-  if (currentConn == NULL) {
+  if (currentConn == NULL || m_connId != conn_id) {
     k_sem_give(&notifySlots);
     return false;
+  }
+  if (fill) {
+    fill(packet);
   }
   struct bt_gatt_notify_params params = {
     .attr = DATA_ATTR,
@@ -249,14 +320,21 @@ void bleUnlock(void)
 
 bool bleSendReply(uint8_t type, const void *data, uint16_t len)
 {
+  return bleSendReplyFill(type, data, len, NULL);
+}
+
+bool bleSendReplyFill(uint8_t type, const void *data, uint16_t len, void (*fill)(uint8_t *packet))
+{
   bleLock();
   bool ok = false;
-  if (currentConn != NULL && 3u + len <= MIN(bt_gatt_get_mtu(currentConn) - 3, sizeof(packet))) {
+  struct bt_conn *conn = currentConn;
+  uint32_t id = m_connId;
+  if (conn != NULL && id != 0 && 3u + len <= MIN(bt_gatt_get_mtu(conn) - 3, sizeof(packet))) {
     packet[0] = sequenceNumber;
     packet[1] = PACKET_FLAG_REPLY;
     packet[2] = type;
     memcpy(&packet[3], data, len);
-    ok = sendPacket(3 + len);
+    ok = sendPacket(3 + len, id, fill);
     if (ok) {
       sequenceNumber++;
     }
@@ -275,10 +353,12 @@ bool bleSendImage(const ble_frame_header_t *header, ble_reader_t read, void *ctx
 
 static bool sendImage(const ble_frame_header_t *header, ble_reader_t read, void *ctx)
 {
-  if (currentConn == NULL) {
+  struct bt_conn *conn = currentConn;
+  uint32_t id = m_connId;
+  if (conn == NULL || id == 0) {
     return false;
   }
-  uint16_t maxPayload = MIN(bt_gatt_get_mtu(currentConn) - 3, sizeof(packet));
+  uint16_t maxPayload = MIN(bt_gatt_get_mtu(conn) - 3, sizeof(packet));
   bool startOfFrame = true;
   uint32_t offset = 0;
 
@@ -299,11 +379,14 @@ static bool sendImage(const ble_frame_header_t *header, ble_reader_t read, void 
       length += n;
       offset += n;
     }
-    if (!sendPacket(length)) {
+    if (!sendPacket(length, id, NULL)) {
       return false;  // disconnected (EVENT_BLE_DISCONNECTED follows) or stalled
     }
     startOfFrame = false;
     sequenceNumber++;
+    if (m_priorityPending && m_priorityPending()) {
+      m_prioritySend();  // R_TIME between two packets of the frame (INTERFACES C2 send order)
+    }
   }
   return true;
 }

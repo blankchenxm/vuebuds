@@ -28,6 +28,7 @@ void imageAddFlags(uint8_t flags);  // BLE_HEADER_*, between imagePrepare() and 
 const ble_frame_header_t *imageHeader(void);  // as prepared (frame_id / format / length set by imageSend)
 /* 64-bit capture time of the prepared frame; true if on the bridge's clock. */
 bool imageCaptureTime(uint64_t *us);
+uint64_t imageCaptureLocal(void);  // capture time of the prepared frame on the board's own clock (RTC0 us)
 void imageFormat(uint8_t *format, uint8_t *quality);  // the 0xB3 setting
 bool imageCodecReady(void);  // encoders' workspace set up (first call)
 /* Frame pool RAM past slot 0 and the encoders' workspace (the ring's store without a PSRAM). */

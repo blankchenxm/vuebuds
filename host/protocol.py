@@ -98,6 +98,8 @@ CMD_SNAPSHOT_AT = 0xB7      # picture at a bridge time T (bridge.Bridge.timed_wr
 CMD_TIMED = 0xB8  # timed capture: <mode u8> <period u16 ms>; mode 1 start, 0 stop (INTERFACES C2, F5)
 CMD_STATUS = 0xB9  # M2: -> R_STATUS
 CMD_FETCH = 0xBA   # M2: 0 nearest / 1 at or before <t u64>, 2 range <t1> <t2> <n u8>, 3 frame number <u32>
+CMD_TIME = 0xBB    # <token u32> -> R_TIME (INTERFACES C2 / D2, hub #124)
+CMD_REBOOT = 0xBC  # reboot the board (a disconnect no longer does, hub #124); no reply
 FORMAT_RAW, FORMAT_PNG, FORMAT_JPEG = 0, 1, 2
 FORMAT_NAMES = {FORMAT_RAW: "raw", FORMAT_PNG: "png", FORMAT_JPEG: "jpeg"}
 
@@ -122,6 +124,20 @@ def ring_command(period_ms: int) -> bytes:
 
 def status_command() -> bytes:
     return bytes([CMD_STATUS])
+
+
+def ring_local_command(period_ms: int, t0_us: int = 0) -> bytes:
+    """0xB8 3: ring buffer on the board's own clock, a picture at T0 + k * period (T0 = 0: now)."""
+    return bytes([CMD_TIMED, 3]) + struct.pack("<HQ", period_ms, t0_us)
+
+
+def time_command(token: int) -> bytes:
+    """0xBB: the board answers R_TIME (when the write arrived, when the reply went out, clock, generation)."""
+    return bytes([CMD_TIME]) + struct.pack("<I", token & 0xFFFFFFFF)
+
+
+def reboot_command() -> bytes:
+    return bytes([CMD_REBOOT])
 
 
 def fetch_nearest_command(t_us: int) -> bytes:
@@ -150,6 +166,8 @@ FLAG_START_OF_FRAME = 0x01
 FLAG_HEADER_V2 = 0x02
 FLAG_REPLY = 0x04  # M2 reply packet, not part of a frame
 R_STATUS, R_FRAME, R_NONE, R_DONE, R_TIME = 1, 2, 3, 4, 5
+RING_STATES = {0: "stopped", 1: "timed", 2: "ring (bridge clock)", 3: "ring (board clock)"}
+CLOCKS = {0: "board", 1: "bridge"}  # R_TIME clock byte
 R_NONE_REASONS = {0: "overwritten", 1: "not taken yet", 2: "ring empty", 3: "busy", 4: "bad arguments",
                   5: "not synced"}
 STATUS_FIELDS = ("state", "period", "format", "quality", "frames", "oldest_seq", "oldest_us", "newest_seq",
@@ -158,6 +176,7 @@ STATUS = struct.Struct("<BHBBHIQIQQHHHIBB")  # 51 bytes; firmware from hub #92 o
 CAMERA_STATES = {0: "unchecked", 1: "present", 2: "missing"}  # R_STATUS "camera" (INTERFACES C2); None: old firmware
 R_FRAME_S = struct.Struct("<IQI")    # frame number, capture time, length
 R_NONE_S = struct.Struct("<BQQ")     # reason, oldest time, newest time
+R_TIME_S = struct.Struct("<IQQBB")   # token, rx, tx, clock, generation (22 bytes)
 FRAME_HEADER = struct.Struct("<HH")  # width, height (v1)
 # v2: width, height, format, quality, length, capture_us, frame_id, integration, analog gain,
 # digital gain, flags (fw_nrf5340/src/ble.h ble_frame_header_t)
@@ -216,6 +235,10 @@ def parse_reply(payload: bytes, now: float) -> Optional[Reply]:
         if kind == R_STATUS:
             f = dict(zip(STATUS_FIELDS, STATUS.unpack_from(body)))
             f["camera"] = body[STATUS.size] if len(body) > STATUS.size else None
+            # hub #124: clock generation (byte 53) and grid changes u16; None from older firmware
+            f["generation"] = body[STATUS.size + 1] if len(body) > STATUS.size + 1 else None
+            f["grid_changes"] = (struct.unpack_from("<H", body, STATUS.size + 2)[0]
+                                 if len(body) >= STATUS.size + 4 else None)
             return Reply(kind, f, now)
         if kind == R_FRAME:
             return Reply(kind, dict(zip(("seq", "capture_us", "length"), R_FRAME_S.unpack_from(body))), now)
@@ -223,8 +246,11 @@ def parse_reply(payload: bytes, now: float) -> Optional[Reply]:
             return Reply(kind, dict(zip(("reason", "oldest_us", "newest_us"), R_NONE_S.unpack_from(body))), now)
         if kind == R_DONE:
             return Reply(kind, {"count": body[0]}, now)
-        if kind == R_TIME:
-            return Reply(kind, dict(zip(("token", "board_us"), struct.unpack_from("<IQ", body))), now)
+        if kind == R_TIME:  # hub #124: token, write arrived, reply handed to the stack, clock, generation
+            if len(body) >= R_TIME_S.size:
+                return Reply(kind, dict(zip(("token", "rx_us", "tx_us", "clock", "generation"),
+                                            R_TIME_S.unpack_from(body))), now)
+            return Reply(kind, dict(zip(("token", "rx_us"), struct.unpack_from("<IQ", body))), now)
     except (struct.error, IndexError):
         return None
     return Reply(kind, {"raw": bytes(body)}, now)

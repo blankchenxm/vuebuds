@@ -56,8 +56,19 @@
     - **查状态、取帧**:`0xB9` 查状态;`0xBA 0/1/2/3` 按时间最近 / 不晚于 / 一段 / 帧号取帧。
       回复包走数据特征,包标志 bit2:`R_STATUS`、`R_FRAME`、`R_NONE`、`R_DONE`。
       取帧由比主线程低的发送线程做,取帧时照常拍。
-    - **断线**:断线仍然重启、环清空(Xiaomeng 11-21);`0xB8 0` 后可以 `0xB1`。
+    - **断线**:~~断线仍然重启、环清空(Xiaomeng 11-21)~~ 12-03 起不重启(下一条);`0xB8 0` 后可以 `0xB1`。
     - 测试:`host/m2_test.py`(表见 DEVLOG 11-21)。
+  - **不经桥直连电脑**(hub INTERFACES C2 / D2,Xiaomeng 12-03 同意;hub #124,PR #70):
+    - **断线不重启**:重新广播,钟、环、索引保留,环照常拍;定时拍(模式 1)停,推流暂停到下一个 `0xB1`;
+      正在发的帧和队列按连接作废。`0xBC` = 重启(`bridge.Bridge.disconnect()` 默认先发它,旧工具照旧拿到刚开机的板子)。
+    - **`0xBB <令牌>` → `R_TIME`**(22 字节):收到时间在 `controlWrite()` 第一行取,交给协议栈的时间在通知交出前取,时钟、钟的代;
+      正在发帧时插在两个包之间(`R_TIME` 线程是协作式最低优先级)。
+    - **`0xB8 3 <P> <T0>`**:环用板子自己的钟(RTC0),T0 + k·P;运行中再发换网格、帧保留。环里每帧存拍下时**环的钟**上的时间
+      (取出前不变)和板子的钟,钟的代变了(桥重启)才用板子的钟重算。"当前的钟":开过环用环的钟;没开过有桥参考点用桥,否则板子。
+    - `R_STATUS` 55 字节:状态 3;第 53 字节钟的代(开机 `bt_rand`,参考点跳 > 50 ms 或换钟时 +1);第 54–55 字节网格换过几次。
+    - 没对时时帧头 `capture_us` 用 RTC0(原来是日志计时器)。
+    - **IPC 工作队列协作式优先级 1**(Xiaomeng 12-03 选):原来和主线程同为可抢占 0,压 VGA JPEG 时蓝牙收的东西卡约 0.4 s。
+    - 测试:`host/direct_accept.py time / reconnect / ring3`(表见 DEVLOG 12-03)。
   - **V3 板(balsamic3)= 同一份 `fw_nrf5340/`,编译时选**(hub #83,Xiaomeng 11-22):`dk5340.py --board V3L|V3R [--snr <外接 J-Link>]`
     → `CAM_BOARD=V3_L/V3_R`(宏 `BOARD_V3`、`BOARD_SIDE`)+ `boards/balsamic3.overlay`(32 kHz 晶振用模块内电容、关 VDDH)。
     引脚和开发板相同(`kicad-agent-flow/boards/balsamic3/board.yaml`);开机先把 PMIC SBB2(相机 AVDD)从 3.3 V 调到 2.8 V(`src/pmic.c`,沿用 `fw_v3_test`),

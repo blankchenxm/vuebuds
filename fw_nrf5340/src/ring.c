@@ -142,6 +142,7 @@ static void indexAdd(uint32_t seq, uint64_t capture_us, uint32_t addr, uint32_t 
     e->digital_gain = meta->digital_gain;
     e->analog_gain = meta->analog_gain;
     e->flags = meta->flags;
+    e->local_us = meta->local_us;
   }
   m_count++;
   m_write_addr = addr + len;
@@ -424,6 +425,16 @@ bool ringDropNewest(void)
   }
   ringUnlock();
   return ok;
+}
+
+void ringRebase(uint64_t (*to_clock)(uint64_t local_us))
+{
+  ringLock();
+  for (uint32_t i = 0; i < m_count; i++) {
+    ring_entry_t *e = &m_index[(m_head + i) % RING_INDEX_MAX];
+    e->capture_us = to_clock(e->local_us);
+  }
+  ringUnlock();
 }
 
 void ringReset(void)

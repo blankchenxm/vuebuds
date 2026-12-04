@@ -74,15 +74,49 @@ class Link:
         self.events = []
         self.new_frame = asyncio.Event()
         self.new_reply = asyncio.Event()
+        self.transfers = []  # [R_FRAME arrived, frame complete] (monotonic): a fetched frame going out
         self.asm = protocol.FrameAssembler(self._frame, self.events.append, self._reply)
 
     def _frame(self, f):
         self.frames.append(f)
+        if self.transfers and self.transfers[-1][1] is None:
+            self.transfers[-1][1] = f.completed_at
         self.new_frame.set()
 
     def _reply(self, r):
         self.replies.append(r)
+        if r.kind == protocol.R_FRAME:
+            self.transfers.append([r.received_at, None])
         self.new_reply.set()
+
+    async def request(self, cmd: bytes, kind, timeout: float = 5.0, match=None, kinds=()):
+        """Write cmd, wait for the first reply of this kind after it (match(reply) -> bool narrows it).
+        Returns (time.monotonic() just before the write, reply or None)."""
+        n = len(self.replies)
+        m1 = time.monotonic()
+        await self.write(cmd)
+        t_end = m1 + timeout
+        while True:
+            for r in self.replies[n:]:
+                if (r.kind == kind or r.kind in kinds) and (match is None or match(r)):
+                    return m1, r
+            n = len(self.replies)
+            left = t_end - time.monotonic()
+            if left <= 0:
+                return m1, None
+            self.new_reply.clear()
+            try:
+                await asyncio.wait_for(self.new_reply.wait(), left)
+            except asyncio.TimeoutError:
+                pass
+
+    async def rtime(self, token: int, timeout: float = 2.0):
+        """0xBB -> R_TIME. Returns (m1, reply); reply.received_at is m2."""
+        return await self.request(protocol.time_command(token), protocol.R_TIME, timeout,
+                                  lambda r: r.fields.get("token") == token & 0xFFFFFFFF)
+
+    async def status(self, timeout: float = 5.0):
+        return await self.request(protocol.status_command(), protocol.R_STATUS, timeout)
 
     def _notify(self, _, data: bytearray):
         if not self.arrivals:
@@ -106,9 +140,20 @@ class Link:
             event("command", board=self.name, cmd=cmd.hex())
         await self.client.write_gatt_char(protocol.CONTROL_UUID, cmd, response=False)
 
-    async def close(self):
+    async def close(self, reboot: bool = False):
+        """Disconnect. Since hub #124 the board keeps running after a disconnect; reboot=True sends 0xBC
+        first (a fresh board for the next connection, as a disconnect did before)."""
         if self.client and self.client.is_connected:
-            await self.client.disconnect()
+            if reboot:
+                try:
+                    await self.write(protocol.reboot_command())
+                    await asyncio.sleep(0.3)
+                except Exception:
+                    pass
+            try:
+                await self.client.disconnect()
+            except Exception:
+                pass
 
 
 async def connect_all(names):
@@ -117,9 +162,9 @@ async def connect_all(names):
     return links, list(mtus)
 
 
-async def close_all(links):
-    await asyncio.gather(*(l.close() for l in links), return_exceptions=True)
-    await asyncio.sleep(3.0)  # the boards reboot and advertise again
+async def close_all(links, reboot: bool = True):
+    await asyncio.gather(*(l.close(reboot) for l in links), return_exceptions=True)
+    await asyncio.sleep(3.0)  # the boards reboot (0xBC) and advertise again
 
 
 def bursts(times, gap_s=0.002):

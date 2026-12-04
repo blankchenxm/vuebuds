@@ -50,6 +50,16 @@ bool bleSendImage(const ble_frame_header_t *header, ble_reader_t read, void *ctx
 bool bleNextCommand(ble_command_t *cmd);  // false when the queue is empty
 /* M2 reply packet [seq, flags 0x04, type, data...] (ringcmd.h); sent between frames. */
 bool bleSendReply(uint8_t type, const void *data, uint16_t len);
+/* The same; fill() completes the packet right before it goes to the stack (R_TIME's send time). */
+bool bleSendReplyFill(uint8_t type, const void *data, uint16_t len, void (*fill)(uint8_t *packet));
+/* Number of the current connection since boot (1, 2, ...), 0 while disconnected. Work queued for one
+ * connection is dropped when this changes (a disconnect does not reboot the board, hub #124). */
+uint32_t bleConnection(void);
+/* 0xBB: called on the BT RX thread with the token and the local time (RTC0 us) the write arrived. */
+void bleSetTimeRequestHandler(void (*handler)(uint32_t token, uint64_t rx_us));
+/* A reply that goes out between two packets of a frame: pending() is checked after every frame
+ * packet and send() then sends it (with the data channel held). */
+void bleSetPriorityReply(bool (*pending)(void), void (*send)(void));
 /* Hold the data channel across several sends (an R_FRAME reply and its frame); recursive. */
 void bleLock(void);
 void bleUnlock(void);

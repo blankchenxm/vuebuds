@@ -34,7 +34,9 @@
 
 typedef struct {
   uint32_t seq;         // frame number, counting from 1
-  uint64_t capture_us;  // FVLD rise of the frame
+  uint64_t capture_us;  // FVLD rise of the frame on the ring's clock (as R_FRAME gives it; unchanged until
+                        // the clock generation changes, then ringRebase())
+  uint64_t local_us;    // the same on the board's own clock (RTC0)
   uint32_t addr;        // store address
   uint32_t len;         // bytes
   uint32_t crc;         // CRC32 (IEEE) of the stored bytes
@@ -64,6 +66,7 @@ typedef struct {
   uint16_t digital_gain;
   uint8_t analog_gain;
   uint8_t flags;
+  uint64_t local_us;  // capture time on the board's own clock
 } ring_meta_t;
 
 /* PSRAM if it passed the boot check, else ram / ram_bytes (NULL / 0: no ring). Returns the store size. */
@@ -87,6 +90,9 @@ bool ringVerify(const ring_entry_t *e, uint32_t *read_us);
 /* Bytes [offset, offset + n) of the entry. */
 bool ringRead(const ring_entry_t *e, uint32_t offset, uint8_t *dst, uint32_t n);
 
+/* Every entry's capture_us = to_clock(local_us) (a new clock generation: the old times no longer hold).
+ * to_clock must be monotonic, so the order stays. */
+void ringRebase(uint64_t (*to_clock)(uint64_t local_us));
 void ringLock(void);    // around lookups from another thread (recursive)
 void ringUnlock(void);
 void ringPin(uint32_t seq);  // 0: none

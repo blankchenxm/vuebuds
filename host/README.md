@@ -79,6 +79,20 @@ Nordic PPK2 用 Source meter 模式当电池,接一块 V3 的 BT1,录电流。�
 - macOS 拿不到连接间隔和 PHY,通知也是一个一个送上来的,从到达时间估不出连接事件。要看这些就挂上 RTT
   (`devtools.RttLogger` 不复位地附着),固件会打 `Connection interval updated` / `PHY updated` / `MTU`。
 
+## 直连固件的验收(hub #124)
+
+需要 hub #124 的固件(断线不重启、`0xBB` `R_TIME`、`0xB8 3`、`0xBC`)。
+
+```bash
+.venv/bin/python direct_accept.py time --board v3-left v3-right --seconds 300 --state two --ring 1000 --fetch
+.venv/bin/python direct_accept.py reconnect --board v3-left --cycles 10           # 断开 3-30 s 再连,其中 3 次断在取帧中
+.venv/bin/python direct_accept.py ring3 --board v3-left v3-right --seconds 300 --rtt # 两块对齐、取一对、按时间取 + CRC
+```
+
+- `time` 写 `rtt.jsonl` / `rtt_quiet.jsonl`(没在取帧的),格式给 pipeline 仓库的 `scripts/rtt_jitter.py`;
+  `b_us` = 板子收到命令的时间,另有 `tx_us`、`clock`、`generation`、`fetching`。
+- 断线不再重启:要刚开机的板子就发 `0xBC`(`protocol.reboot_command()`;`bridge.Bridge.disconnect()` 默认先发)。
+
 ## 日志与排查
 
 每次运行都会把日志写到 `logs/session-<时间>.log`:`[host]` 是电脑端的日志,`[fw]` 是固件 RTT 日志,每行开头都是电脑端的接收时间。

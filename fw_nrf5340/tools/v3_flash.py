@@ -11,7 +11,9 @@ For the sw-mac settings page: camera.flash.command =
 - The image must be for that board: the manifest.json next to it (written by v3_images.py) names
   the board of each file; an image of the other side is refused.
 - Programs the application core only (the four images share the same network core), erasing just
-  the ranges the image covers, reads back to verify, then resets. The ring is in PSRAM and is lost
+  the ranges the image covers, reads back to verify, then resets. If the network core is empty or
+  holds another program than net_ipc_radio.hex (first 16 bytes compared; hub #119: new boards came
+  with a factory program), it is programmed first. The ring is in PSRAM and is lost
   on any reset anyway.
 - If the network core is locked or not running (a new chip, or after a full erase elsewhere) or the
   application core is protected, it recovers the chip (full erase of both cores; Xiaomeng agreed for
@@ -28,6 +30,7 @@ import hashlib
 import json
 import os
 import pathlib
+import re
 import shutil
 import subprocess
 import sys
@@ -76,6 +79,21 @@ def image_board(image):
     return None, None
 
 
+def hex_bytes(path, address, n):
+    """n bytes of an Intel HEX file at address (0xFF where the file has none)."""
+    out, base = bytearray(b"\xff" * n), 0
+    for line in pathlib.Path(path).read_text().split():
+        count, addr, kind = int(line[1:3], 16), int(line[3:7], 16), int(line[7:9], 16)
+        if kind == 4:
+            base = int(line[9:13], 16) << 16
+        elif kind == 0:
+            data = bytes.fromhex(line[9:9 + 2 * count])
+            for i, b in enumerate(data):
+                if 0 <= base + addr + i - address < n:
+                    out[base + addr + i - address] = b
+    return bytes(out)
+
+
 def program(serial, image, core):
     return run(["program", "--serial-number", serial, "--firmware", str(image), "--core", core, "--family", "nrf53",
                 "--options", "chip_erase_mode=ERASE_RANGES_TOUCHED_BY_FIRMWARE,verify=VERIFY_READ"])
@@ -113,11 +131,18 @@ def main():
         fail(4, f"J-Link {serial} sees no target voltage (LOW_VOLTAGE): board not powered or debug FPC not plugged in")
     net_ok = code == 0 and "access is enabled" in out
     if net_ok:
+        # Empty, or another program than our net_ipc_radio.hex (hub #119: new boards came with a
+        # factory program on both cores): program the network core first. Compared: its first 16 bytes
+        # (vector table).
         code, out = run(["read", "--serial-number", serial, "--core", "Network", "--address", "0x01000000",
-                         "--bytes", "4"], timeout=60)
-        if code == 0 and "FFFFFFFF" in out.upper().replace(" ", ""):
-            say("network core is empty (erased): programming it first")
-            code, out = program(serial, image.parent / NET_IMAGE, "network")
+                         "--bytes", "16"], timeout=60)
+        words = re.findall(r"0x01000000:\s*((?:[0-9A-Fa-f]{8}\s*){4})", out)
+        have = bytes.fromhex("".join(w[6:8] + w[4:6] + w[2:4] + w[0:2] for w in words[0].split())) if words else b""
+        net_image = image.parent / NET_IMAGE
+        want = hex_bytes(net_image, 0x01000000, 16) if net_image.is_file() else None
+        if code == 0 and have and (have == b"\xff" * 16 or (want is not None and have != want)):
+            say("network core is empty or runs another program: programming it first")
+            code, out = program(serial, net_image, "network")
             if code:
                 fail(3, f"network core failed: {out[-400:]}")
     if net_ok:

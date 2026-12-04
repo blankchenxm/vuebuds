@@ -171,6 +171,17 @@ python3 ~/vuebuds-fw/v3/v3_flash.py --serial 53001962 --image ~/vuebuds-fw/v3/V3
 resets; a protected chip is recovered first and gets both cores. Exit 0 ok, 2 refused, 3 failed,
 4 J-Link not found; the last line is `OK ...` / `FAIL ...`.
 
+## Direct connection without the bridge (hub #124, 2026-12-03)
+
+INTERFACES C2 / D2. A disconnect no longer reboots the board: it advertises again and keeps clock,
+ring and index (the timed capture stops, a stream pauses until the next `0xB1`); `0xBC` reboots.
+`0xBB <token>` answers `R_TIME` (token, write arrived, reply handed to the stack, clock, clock
+generation), sent between two packets of a frame going out. `0xB8 3 <period> <T0>` runs the ring on
+the board's own clock (RTC0, T0 + k * period). The ring index keeps board times; replies convert them
+to the clock in use. `R_STATUS` is 55 bytes (state 3, clock generation, grid changes). The RPMsg work
+queue carrying HCI from the network core is cooperative (overlay), so BLE input does not wait for the
+main thread's JPEG encode. Tests: `host/direct_accept.py`.
+
 ## Not ported
 
 `fw/wiring_test.c`, and the VueBuds board's PMU, IMU, buttons, LEDs, CLI and power-off path.
