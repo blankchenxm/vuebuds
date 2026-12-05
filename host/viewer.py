@@ -124,7 +124,8 @@ class BleReceiver:
 
     async def _session(self):
         self.status = f"scanning for '{self.name}'"
-        target = self.address or await BleakScanner.find_device_by_name(self.name, timeout=10.0)
+        target = self.address or await BleakScanner.find_device_by_filter(
+            lambda d, adv: (adv.local_name or d.name or "").startswith(self.name), timeout=10.0)
         if target is None:
             self.log("host", f"device '{self.name}' not found")
             return

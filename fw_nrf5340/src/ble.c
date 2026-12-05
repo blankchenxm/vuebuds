@@ -27,6 +27,7 @@
 #include "event.h"
 #include "timers.h"
 #include "ble.h"
+#include "power.h"
 #include "timesync.h"
 
 #define ADV_INTERVAL 300  // 187.5 ms in 0.625 ms units, as fw/main.h APP_ADV_INTERVAL
@@ -124,9 +125,18 @@ BT_GATT_SERVICE_DEFINE(mustardService,
 #define DATA_ATTR (&mustardService.attrs[2])
 #define CONTROL_ATTR (&mustardService.attrs[5])
 
+// V3 boards name their side (INTERFACES C2, hub PR #128): "mustardL" / "mustardR", in the
+// advertising packet itself (31 bytes: flags 3 + name 10 + 128-bit UUID 18) and as the GATT device
+// name. Set by the image (V3L / V3R), not at run time. The DK stays "mustard".
+#ifdef BOARD_V3
+#define ADV_NAME CONFIG_BT_DEVICE_NAME BOARD_SIDE
+#else
+#define ADV_NAME CONFIG_BT_DEVICE_NAME
+#endif
+
 static const struct bt_data advData[] = {
   BT_DATA_BYTES(BT_DATA_FLAGS, (BT_LE_AD_GENERAL | BT_LE_AD_NO_BREDR)),
-  BT_DATA(BT_DATA_NAME_COMPLETE, CONFIG_BT_DEVICE_NAME, sizeof(CONFIG_BT_DEVICE_NAME) - 1),
+  BT_DATA(BT_DATA_NAME_COMPLETE, ADV_NAME, sizeof(ADV_NAME) - 1),
   BT_DATA_BYTES(BT_DATA_UUID128_ALL, UUID_BASE(0x1400)),
 };
 
@@ -168,6 +178,7 @@ static void connected(struct bt_conn *conn, uint8_t err)
   }
   m_connId = (uint32_t)atomic_inc(&m_connections) + 1;
   NRF_LOG_RAW_INFO("%08d [ble] connected (connection %u since boot)\n", systemTimeGetMs(), m_connId);
+  powerConnected(true);  // Bluetooth LED (V3, hub #145)
   bt_gatt_exchange_mtu(conn, &mtuParams);  // like nrf_ble_gatt: ask for the largest MTU (498, prj.conf)
   struct bt_conn_info info;
   if (bt_conn_get_info(conn, &info) == 0) {
@@ -182,6 +193,7 @@ static void disconnected(struct bt_conn *conn, uint8_t reason)
 {
   bleConnIntervalUnits = 0;
   NRF_LOG_RAW_INFO("%08d [ble] disconnected (0x%02x)\n", systemTimeGetMs(), reason);
+  powerConnected(false);
   m_connId = 0;  // a frame or reply still going out stops at its next packet
   timesyncDisconnected();
   if (currentConn) {
@@ -259,6 +271,11 @@ static void advertise(void)
 void bleInit(void)
 {
   int err = bt_enable(NULL);
+#ifdef BOARD_V3
+  if (!err) {
+    bt_set_name(ADV_NAME);  // GATT device name (0x2A00) = the advertised name
+  }
+#endif
   if (err) {
     NRF_LOG_RAW_INFO("[ble] bt_enable failed (%d)\n", err);
     return;
@@ -383,6 +400,7 @@ bool bleSendImage(const ble_frame_header_t *header, ble_reader_t read, void *ctx
 
 static bool sendImage(const ble_frame_header_t *header, ble_reader_t read, void *ctx)
 {
+  powerActivity();  // Bluetooth LED on while a picture goes out (V3, hub #145)
   struct bt_conn *conn = currentConn;
   uint32_t id = m_connId;
   if (conn == NULL || id == 0) {

@@ -66,8 +66,8 @@ def variant(a):
         v += "_monitor"
     if a.period_ms >= 0:
         v += f"_p{a.period_ms}"
-    if a.cflags:  # short hash: long build paths break the Windows 260-character limit in ninja
-        v += "_x" + hashlib.md5(a.cflags.encode()).hexdigest()[:8]
+    if a.cflags or a.cmake:  # short hash: long build paths break the Windows 260-character limit in ninja
+        v += "_x" + hashlib.md5((a.cflags + ("|" + a.cmake if a.cmake else "")).encode()).hexdigest()[:8]
     return v
 
 
@@ -88,7 +88,8 @@ def build(a):
                   f"-Dfw_nrf5340_CAM_MODE={a.mode}",
                   f"-Dfw_nrf5340_CAM_TEST_PATTERN={'COLOR_BAR' if a.color_bar else 'OFF'}",
                   f"-Dfw_nrf5340_CAM_APP={'MONITOR' if a.monitor else 'STREAM'}",
-                  f"-Dfw_nrf5340_EXTRA_DEFINES={';'.join(defs)}"],
+                  f"-Dfw_nrf5340_EXTRA_DEFINES={';'.join(defs)}",
+                  *[f"-D{x}" for x in a.cmake.split(";") if x]],
                  env=devtools.ncs_env(), cwd=src)
 
 
@@ -130,6 +131,8 @@ def main():
     ap.add_argument("--board", default="HM0360", type=str.upper, choices=list(BOARDS))
     ap.add_argument("--snr", help="J-Link serial number (overrides the board's)")
     ap.add_argument("--cflags", default="", help="extra defines, ';'-separated, without -D")
+    ap.add_argument("--cmake", default="", help="extra CMake / Kconfig settings, ';'-separated, without -D; "
+                    "sysbuild image prefix picks the image, e.g. 'ipc_radio_CONFIG_SERIAL=n' (hub #142)")
     ap.add_argument("--pristine", action="store_true", help="rebuild from scratch (after adding a .conf / overlay)")
     a = ap.parse_args()
     if a.command in ("build", "flash", "run"):

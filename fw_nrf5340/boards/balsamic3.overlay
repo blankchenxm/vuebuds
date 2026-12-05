@@ -19,3 +19,9 @@
 &vregh {
 	status = "disabled";
 };
+
+/* PMIC nIRQ on P0.23 (POWER button, src/power.c, hub #145): a PORT/SENSE interrupt instead of a GPIOTE
+ * IN channel, which would keep the high-frequency clock running. */
+&gpio0 {
+	sense-edge-mask = <(1 << 23)>;
+};

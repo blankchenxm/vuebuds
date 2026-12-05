@@ -16,6 +16,7 @@
 #include "timers.h"
 #include "timesync.h"
 #include "ringcmd.h"
+#include "power.h"
 
 #define TX_STACK 2048
 #define TX_PRIORITY K_PRIO_PREEMPT(5)  // below the main thread (0): capture first
@@ -342,8 +343,10 @@ typedef struct __packed {
   uint8_t camera;  // CAMERA_STATE_* (hub #92, added at the end: old hosts read the first 51 bytes)
   uint8_t generation;     // clock generation (hub #124, INTERFACES C2: byte 53)
   uint16_t grid_changes;  // new ring grids while it ran, since its start (hub #124: placed by fw-mac)
+  uint16_t battery_mv;    // hub #145 / INTERFACES draft (hub PR #144): bytes 56-57, 0 = not read / no PMIC
+  uint8_t battery_pct;    // byte 58: 0-100 estimated from the voltage, 255 = unknown
 } status_t;
-BUILD_ASSERT(sizeof(status_t) == 55, "R_STATUS content is 55 bytes (INTERFACES C2 + grid changes)");
+BUILD_ASSERT(sizeof(status_t) == 58, "R_STATUS content is 58 bytes (INTERFACES C2 + battery, hub PR #144)");
 
 typedef struct __packed {
   uint32_t token;
@@ -409,6 +412,7 @@ static void sendStatus(void)
   s.generation = timesyncGeneration();
   uint32_t grids = snapshotGridChanges();
   s.grid_changes = grids > UINT16_MAX ? UINT16_MAX : (uint16_t)grids;
+  powerBattery(&s.battery_mv, &s.battery_pct);
   bleSendReply(R_STATUS, &s, sizeof(s));
   NRF_LOG_RAW_INFO("%08d [ringcmd] R_STATUS: state %u, period %u, %u frames (%u..%u), %u/%u KB, skipped %u, "
                    "overwritten %u, psram %u, synced %u, camera %u, clock %u gen %u, grids %u\n", systemTimeGetMs(), s.state,

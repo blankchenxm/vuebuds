@@ -285,10 +285,79 @@ static bool access(bool write, uint32_t address, uint8_t *p, size_t len)
 // (the bounce buffer and the QSPI are shared).
 K_MUTEX_DEFINE(psramLock);
 
+#if defined(BOARD_V3) && !defined(PSRAM_ALWAYS_ON)
+#define PSRAM_IDLE
+#endif
+#ifdef PSRAM_IDLE
+/*
+ * hub #142 / #145: an active QSPI keeps HFCLK192M and the application core's high-frequency clock
+ * running: 2.73 mA of the 3.6 mA idle current on V3 (measured with the PPK2). PSRAM_IDLE_MS after the
+ * last access the QSPI is deactivated and HFCLK192M stopped; the next access starts both again (not
+ * after every call: the JPEG encoder writes in small pieces). The PSRAM keeps its contents (CE# stays
+ * high, R6 100 k pull-up). V3 only for now; PSRAM_ALWAYS_ON builds the old behaviour.
+ * Wake times for the J-Link: psramWakeUsLast / psramWakeUsMax, psramWakes counts them.
+ */
+#ifndef PSRAM_IDLE_MS
+#define PSRAM_IDLE_MS 5
+#endif
+static bool m_idle;
+volatile uint32_t psramWakes, psramWakeUsLast, psramWakeUsMax;
+
+static void qspiIdleNow(void)
+{
+  if (m_idle || !m_inited || !m_present) {
+    return;
+  }
+  nrf_clock_hfclk_div_t div = clockEnter();
+  nrfx_qspi_deactivate();
+  clockLeave(div);
+  nrf_clock_task_trigger(NRF_CLOCK, NRF_CLOCK_TASK_HFCLK192MSTOP);
+  m_idle = true;
+}
+
+static void qspiWake(void)
+{
+  if (!m_idle) {
+    return;
+  }
+  uint32_t t0 = k_cycle_get_32();
+  nrf_clock_event_clear(NRF_CLOCK, NRF_CLOCK_EVENT_HFCLK192MSTARTED);
+  nrf_clock_task_trigger(NRF_CLOCK, NRF_CLOCK_TASK_HFCLK192MSTART);
+  for (int i = 0; i < 1000 && !nrf_clock_event_check(NRF_CLOCK, NRF_CLOCK_EVENT_HFCLK192MSTARTED); i++) {
+    k_busy_wait(1);
+  }
+  nrf_clock_hfclk_div_t div = clockEnter();
+  nrfx_qspi_activate(true);
+  clockLeave(div);
+  m_idle = false;
+  uint32_t us = k_cyc_to_us_ceil32(k_cycle_get_32() - t0);
+  psramWakes++;
+  psramWakeUsLast = us;
+  if (us > psramWakeUsMax) {
+    psramWakeUsMax = us;
+  }
+}
+
+static void idleWork(struct k_work *w)
+{
+  k_mutex_lock(&psramLock, K_FOREVER);
+  qspiIdleNow();
+  k_mutex_unlock(&psramLock);
+}
+static K_WORK_DELAYABLE_DEFINE(m_idle_work, idleWork);
+#define ACCESS_BEGIN() qspiWake()
+#define ACCESS_END() k_work_reschedule(&m_idle_work, K_MSEC(PSRAM_IDLE_MS))
+#else
+#define ACCESS_BEGIN() do {} while (0)
+#define ACCESS_END() do {} while (0)
+#endif
+
 bool psramWrite(uint32_t address, const void *data, size_t len)
 {
   k_mutex_lock(&psramLock, K_FOREVER);
+  ACCESS_BEGIN();
   bool ok = access(true, address, (uint8_t *)data, len);
+  ACCESS_END();
   k_mutex_unlock(&psramLock);
   return ok;
 }
@@ -296,7 +365,9 @@ bool psramWrite(uint32_t address, const void *data, size_t len)
 bool psramRead(uint32_t address, void *data, size_t len)
 {
   k_mutex_lock(&psramLock, K_FOREVER);
+  ACCESS_BEGIN();
   bool ok = access(false, address, data, len);
+  ACCESS_END();
   k_mutex_unlock(&psramLock);
   return ok;
 }

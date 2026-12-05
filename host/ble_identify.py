@@ -28,7 +28,7 @@ NET_DEVICE = "nRF5340_xxAA_NET"
 async def scan(seconds: float) -> dict:
     found = await BleakScanner.discover(timeout=seconds, return_adv=True)
     return {addr: adv.rssi for addr, (dev, adv) in found.items()
-            if (adv.local_name or dev.name) == protocol.DEVICE_NAME}
+            if protocol.name_side(adv.local_name or dev.name) is not None}
 
 
 def main():
