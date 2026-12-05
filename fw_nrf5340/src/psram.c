@@ -312,6 +312,9 @@ static void qspiIdleNow(void)
   nrfx_qspi_deactivate();
   clockLeave(div);
   nrf_clock_task_trigger(NRF_CLOCK, NRF_CLOCK_TASK_HFCLK192MSTOP);
+  // hub #142: nRF53: HFCLK192M back to its default /4 while the QSPI is idle, else 0.42 mA more on V3
+  // (as zephyr/drivers/flash/nrf_qspi_nor.c qspi_clock_div_restore()); /1 again before the next access.
+  nrf_clock_hfclk192m_div_set(NRF_CLOCK, NRF_CLOCK_HFCLK_DIV_4);
   m_idle = true;
 }
 
@@ -321,6 +324,8 @@ static void qspiWake(void)
     return;
   }
   uint32_t t0 = k_cycle_get_32();
+  nrf_clock_hfclk192m_div_set(NRF_CLOCK, NRF_CLOCK_HFCLK_DIV_1);
+  k_busy_wait(10);
   nrf_clock_event_clear(NRF_CLOCK, NRF_CLOCK_EVENT_HFCLK192MSTARTED);
   nrf_clock_task_trigger(NRF_CLOCK, NRF_CLOCK_TASK_HFCLK192MSTART);
   for (int i = 0; i < 1000 && !nrf_clock_event_check(NRF_CLOCK, NRF_CLOCK_EVENT_HFCLK192MSTARTED); i++) {

@@ -46,6 +46,7 @@ typedef struct {
 void capture_mclk_init(void);
 void capture_mclk_enable(bool enable);
 void capture_mclk_shutdown(void);
+void capture_line_counter_run(bool on);  // capture.c: TIMER1 follows MCLK (hub #142)
 
 /* Frame pool. init returns the number of slots of frame_bytes that fit; slot + dma_offset
  * (where the SPIS DMA starts writing) is word aligned, as the nRF5340 SPIS needs. */

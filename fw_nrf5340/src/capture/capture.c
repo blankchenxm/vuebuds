@@ -81,6 +81,7 @@ typedef enum {
 
 // Shared with the GPIOTE / timer interrupts
 static volatile capture_state_t m_state;
+static bool m_line_counter_ready;  // capture_init() has set up TIMER1 (capture_line_counter_run)
 static volatile uint8_t m_skip;            // frames still to let pass before capturing
 static volatile bool m_seen_fvld;          // an FVLD rise happened since arming
 static volatile uint32_t m_armed_us;
@@ -477,8 +478,28 @@ void capture_init(const camera_mode_info_t *info)
 
   LINE_COUNTER->TASKS_CLEAR = 1;
   LINE_COUNTER->TASKS_START = 1;
+  m_line_counter_ready = true;
   nrfx_gpiote_trigger_enable(m_gpiote, CAM_LINE_VALID, false);
   nrfx_gpiote_trigger_enable(m_gpiote, CAM_FRAME_VALID, true);
+}
+
+/*
+ * hub #142: the line counter (TIMER1) runs only while MCLK does (camera awake): a started TIMER keeps
+ * the high-frequency clock requested, 0.50 mA on V3 between ring pictures. capture_mclk_enable()
+ * calls this. Every frame clears it on the FVLD edge (DPPI), so stopping it in between loses nothing.
+ * Until capture_init() has set it up (camera probe at boot) it is left alone.
+ */
+void capture_line_counter_run(bool on)
+{
+  if (!m_line_counter_ready) {
+    return;
+  }
+  if (on) {
+    LINE_COUNTER->TASKS_CLEAR = 1;
+    LINE_COUNTER->TASKS_START = 1;
+  } else {
+    LINE_COUNTER->TASKS_STOP = 1;
+  }
 }
 
 void capture_uninit(void)
@@ -488,6 +509,7 @@ void capture_uninit(void)
   group_disable(CAPTURE_GROUP_SLEEP);
   SPIS->ENABLE = SPIS_ENABLE_ENABLE_Disabled << SPIS_ENABLE_ENABLE_Pos;
   LINE_COUNTER->TASKS_STOP = 1;
+  m_line_counter_ready = false;
   capture_mclk_shutdown();
 }
 
