@@ -25,7 +25,47 @@ from typing import Callable, Optional
 # host scripts that import this module.
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent / "tools"))
 
-DEVICE_NAME = "mustard"
+DEVICE_NAME = "mustard"  # prefix: V3 boards add their side, "mustardL" / "mustardR" (INTERFACES C2, hub PR #128)
+SIDE_OF_HOST_NAME = {"v3-left": "L", "v3-right": "R"}
+
+
+def name_side(name):
+    """Side from an advertised name: "L" / "R" for mustardL / mustardR, "" for plain "mustard"
+    (DK, older firmware), None for anything else."""
+    if not name or not name.startswith(DEVICE_NAME):
+        return None
+    rest = name[len(DEVICE_NAME):]
+    return rest if rest in ("", "L", "R") else None
+
+
+async def scan_sides(seconds: float = 6.0, want=None) -> dict:
+    """Scan for V3 boards by the name in this advertisement (adv.local_name, not the cached
+    BLEDevice.name, which can still be the name before a reflash). Returns {"L": BLEDevice, "R": ...};
+    two different boards on the same side -> RuntimeError. `want`: stop early once these sides are seen."""
+    import asyncio
+    from bleak import BleakScanner
+    seen = {}
+    dup = []
+    done = asyncio.Event()
+
+    def cb(dev, adv):
+        side = name_side(adv.local_name)
+        if not side:
+            return
+        if side in seen and seen[side].address != dev.address:
+            dup.append(side)
+        seen[side] = dev
+        if want and all(x in seen for x in want):
+            done.set()
+
+    async with BleakScanner(cb):
+        try:
+            await asyncio.wait_for(done.wait(), seconds)
+        except asyncio.TimeoutError:
+            pass
+    if dup:
+        raise RuntimeError(f"two boards advertise as {DEVICE_NAME}{dup[0]}: not guessing which one")
+    return seen
 # All DKs advertise as "mustard"; pick one by J-Link serial number and BLE address
 # (ble_target(): on macOS a per-Mac UUID instead of the address).
 # nRF52840 DKs run fw/, nRF5340 DKs run fw_nrf5340/ (same BLE protocol).

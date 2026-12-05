@@ -14,6 +14,7 @@
 #include "camera_sensor.h"
 #include "capture.h"
 #include "camera.h"
+#include "power.h"
 #include "pins.h"
 #include "timers.h"
 #include "i2c.h"
@@ -343,6 +344,7 @@ void cameraReapplyExposure(void)
 
 void cameraWake(void)
 {
+  powerActivity();  // V3 (hub #145): Bluetooth LED on while taking a picture; no battery reading meanwhile
   k_timer_stop(&sleepTimeoutTimer);
   wakeAtUs = 0;
   capture_mclk_enable(true);

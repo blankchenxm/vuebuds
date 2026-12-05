@@ -4,7 +4,7 @@ No firmware change, no J-Link: the boards run what is on them. Every connection 
 board (a disconnect reboots it), so a stream and pictures need two connections (one boot uses
 either 0xB1 or 0xB2).
 
-  python direct_test.py scan                       # list "mustard" boards (macOS: per-Mac UUIDs)
+  python direct_test.py scan                       # list "mustard*" boards (macOS: per-Mac UUIDs; V3 names its side)
   python direct_test.py scan --save v3-left        # exactly one board on: store its UUID as v3-left
   python direct_test.py speed --board v3-left [--duration 30] [--pictures 10] [--label T1]
   python direct_test.py speed --board v3-left v3-right --label T3      # both at once
@@ -66,7 +66,7 @@ class Link:
 
     def __init__(self, name: str):
         self.name = name
-        self.target = protocol.ble_target(name)
+        self.target = None  # resolved in connect(): by the advertised side first, else the saved UUID
         self.client = None
         self.arrivals = []  # (monotonic, payload bytes)
         self.frames = []
@@ -125,9 +125,16 @@ class Link:
         self.asm.feed(bytes(data))
 
     async def connect(self):
-        dev = await BleakScanner.find_device_by_address(self.target, timeout=20.0)
+        dev = None
+        side = protocol.SIDE_OF_HOST_NAME.get(self.name)
+        if side:  # V3 firmware that names its side (mustardL / mustardR): no saved UUID needed
+            dev = (await protocol.scan_sides(8.0, want=[side])).get(side)
+        if dev is None:  # plain "mustard" (older firmware, DK): the UUID / address saved for this board
+            self.target = protocol.ble_target(self.name)
+            dev = await BleakScanner.find_device_by_address(self.target, timeout=20.0)
         if dev is None:
-            raise RuntimeError(f"{self.name}: not advertising ({self.target})")
+            raise RuntimeError(f"{self.name}: not advertising ({self.target or 'no mustard' + side})")
+        self.target = dev.address
         self.client = BleakClient(dev, timeout=20.0,
                                   disconnected_callback=lambda _: event("disconnected", board=self.name))
         await self.client.connect()
@@ -373,8 +380,9 @@ async def scan(seconds):
     seen = {}
 
     def cb(d, adv):
-        if (adv.local_name or d.name or "") == protocol.DEVICE_NAME:
-            seen[d.address] = adv.rssi
+        side = protocol.name_side(adv.local_name or d.name)
+        if side is not None:
+            seen[d.address] = (adv.rssi, adv.local_name or d.name)
     async with BleakScanner(cb):
         await asyncio.sleep(seconds)
     return seen
@@ -405,8 +413,8 @@ def main():
         seen = asyncio.run(scan(a.seconds))
         known = json.loads(protocol.LOCAL_BOARDS.read_text("utf-8")) if protocol.LOCAL_BOARDS.exists() else {}
         names = {v: k for k, v in known.items()}
-        for addr, rssi in seen.items():
-            print(f"{addr}  RSSI {rssi}  {names.get(addr, '')}")
+        for addr, (rssi, name) in seen.items():
+            print(f"{addr}  RSSI {rssi}  {name:9s} {names.get(addr, '')}")
         print(f"{len(seen)} board(s)")
         if a.save:
             if len(seen) != 1:

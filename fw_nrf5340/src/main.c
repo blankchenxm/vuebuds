@@ -25,6 +25,7 @@
 #include "timers.h"
 #ifdef BOARD_V3
 #include "pmic.h"
+#include "power.h"
 #endif
 
 #ifdef CAPTURE_STRESS_US
@@ -239,6 +240,9 @@ int main(void)
   NRF_LOG_RAW_INFO("%08d [mustard] booting... (nRF5340)\n", systemTimeGetMs());
 #endif
   i2cInit();
+#ifdef BOARD_V3
+  powerInit();  // hub #145: POWER button (hold 1.5 s = off), power / Bluetooth LEDs, battery voltage
+#endif
 #ifdef HW_TEST
   extern void hwTestRun(void);
   hwTestRun();  // hardware check only (src/hw_test.c): no BLE, no camera application
