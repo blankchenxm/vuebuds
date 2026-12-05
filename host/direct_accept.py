@@ -45,6 +45,8 @@ from direct_test import Link, close_all, connect_all, event, wall, dist
 
 HERE = pathlib.Path(__file__).resolve().parent
 JPEG85 = protocol.set_format_command(protocol.FORMAT_JPEG, 85)
+RAW = protocol.set_format_command(protocol.FORMAT_RAW, 0)
+RING3_FORMAT = [JPEG85]  # ring3 --format (hub #151)
 
 
 async def offset(link: Link, n: int = 20, gap: float = 0.02):
@@ -273,7 +275,7 @@ async def run_ring3(names, period, seconds, pairs, checks, out, use_rtt):
     windows = []
     try:
         for l in links:
-            await l.write(JPEG85)
+            await l.write(RING3_FORMAT[0])
         offs = {}
         for l in links:
             offs[l.name] = [await offset(l)]
@@ -427,6 +429,7 @@ def main():
     p.add_argument("--pairs", type=int, default=10)
     p.add_argument("--check", type=int, default=30)
     p.add_argument("--rtt", action="store_true", help="read the boards' RTT over J-Link (CRC check)")
+    p.add_argument("--format", choices=["jpeg85", "raw"], default="jpeg85", help="what the ring stores (0xB3)")
     p.add_argument("--label", default="ring3")
     a = ap.parse_args()
 
@@ -442,6 +445,7 @@ def main():
         result["reconnect"], ws = asyncio.run(run_reconnect(a.board, a.cycles, a.period, a.off_min, a.off_max,
                                                             set(a.mid_fetch), out))
     else:
+        RING3_FORMAT[0] = RAW if a.format == "raw" else JPEG85
         result["ring3"], ws = asyncio.run(run_ring3(a.board, a.period, a.seconds, a.pairs, a.check, out, a.rtt))
     result["windows"] += ws
     (out / "result.json").write_text(json.dumps(result, indent=1, default=str), "utf-8")
