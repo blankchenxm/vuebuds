@@ -5,7 +5,9 @@ Only needs `bleak` (pip install bleak). See README.md for the protocol. Main ent
     boards = await find_boards()                 # {"L": BLEDevice, "R": BLEDevice}
     left, right = Board(boards["L"]), Board(boards["R"])
     await left.connect(); await right.connect()
-    pair = await capture_pair(left, right)       # one VGA JPEG from each board, same instant
+    await left.set_jpeg(); await right.set_jpeg()
+    pair = await snap_pair(left, right)          # one VGA JPEG from each board, taken right away
+    pair = await capture_pair(left, right)       # or: same instant to within 1 ms, ~0.8 s later
     pair.left.jpeg, pair.right.jpeg, pair.skew_ms
 
 No encryption, no pairing: anyone in radio range can connect. Lab use only.
@@ -262,9 +264,27 @@ class Board:
 class Pair:
     left: Picture
     right: Picture
-    skew_ms: float        # right capture - left capture, on this computer's clock (both clocks synced)
+    skew_ms: Optional[float]  # right capture - left capture, on this computer's clock (None: clocks not synced)
     latency_s: float      # from the call to both pictures received
-    t_target: float       # time.monotonic() both boards were told to take the picture at
+    t_target: float       # time.monotonic(): when the pictures were requested (snap_pair) / scheduled for (capture_pair)
+
+
+async def snap_pair(left: Board, right: Board, timeout: float = 15.0) -> Pair:
+    """The simple way (default): send "take one picture" (0xB2) to both boards at once; each takes one
+    picture right away and sends it back. The two shutters can differ by up to about one connection
+    interval (tens of ms), because each board gets the command on its own Bluetooth link.
+    skew_ms is filled in if both clocks were synced before (sync_clock()), else None."""
+    t_call = time.monotonic()
+    pics = await asyncio.gather(left.snapshot(timeout), right.snapshot(timeout))
+    if not all(pics):
+        raise RuntimeError("a picture did not arrive: " + ", ".join(b.name for b, p in zip((left, right), pics) if not p))
+    skew = None
+    if left.offset_us is not None and right.offset_us is not None:
+        def full_us(b, pic):  # the header carries the low 32 bits of the board's clock
+            now = b.to_board_us(pic.received_at)
+            return now - ((now - pic.capture_us) % (1 << 32))
+        skew = (right.from_board_us(full_us(right, pics[1])) - left.from_board_us(full_us(left, pics[0]))) * 1000
+    return Pair(pics[0], pics[1], skew, max(p.received_at for p in pics) - t_call, t_call)
 
 
 async def capture_pair(left: Board, right: Board, lead_s: float = 0.6, resync: bool = True) -> Pair:

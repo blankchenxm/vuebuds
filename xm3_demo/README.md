@@ -30,6 +30,7 @@
   - 电量是按电压查表估的，偏差大约一两成。
   - 板子和耳机共用一块电池，所以这个数反映的是整块电池剩多少电。
   - 电压每分钟在板子空闲时读一次；还没读到时是"不知道"。
+  - **目前这两块板读不到电压**（硬件上那根线不通），所以总是"不知道"。
 
 ## 3. 直接跑例子
 
@@ -39,8 +40,9 @@
 cd xm3_demo
 python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 .venv/bin/python snapshot_one.py            # 只连左板，拍一张存成 snapshot_L.jpg（先通一下用）
-.venv/bin/python capture_pair.py            # 两块板同一刻各拍一张，存到 pictures/
+.venv/bin/python capture_pair.py            # 两块板马上各拍一张，存到 pictures/
 .venv/bin/python capture_pair.py --count 5  # 连拍 5 对
+.venv/bin/python capture_pair.py --sync     # 严格同一刻（两张差 1 ms 以内，但要多等约 0.8 秒）
 ```
 
 第一次运行时，macOS 会问终端能不能用蓝牙，选允许。
@@ -49,14 +51,14 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 
 ```python
 import asyncio
-from vuebuds_xm3 import Board, find_boards, prepare, capture_pair
+from vuebuds_xm3 import Board, find_boards, snap_pair
 
 async def main():
     found = await find_boards()                       # {"L": ..., "R": ...}
     left, right = Board(found["L"]), Board(found["R"])
     await left.connect(); await right.connect()
-    await prepare(left, right)                        # 开机后第一次拍照前做一次（约 3 秒）
-    pair = await capture_pair(left, right)            # 收到信号时调用这一句
+    await left.set_jpeg(85); await right.set_jpeg(85)
+    pair = await snap_pair(left, right)               # 要拍的时候调用这一句：两块板马上各拍一张，发回来
     open("left.jpg", "wb").write(pair.left.jpeg)
     open("right.jpg", "wb").write(pair.right.jpeg)
     print(pair.skew_ms, pair.latency_s)
@@ -64,15 +66,18 @@ async def main():
 asyncio.run(main())
 ```
 
-## 4. "同一刻拍"是怎么做到的
+## 4. 两种拍法
 
-- 如果分别给两块板发"拍一张"（`0xB2`），两条蓝牙连接各有各的时序，两张图会差几十毫秒。
-- `capture_pair()` 的做法：
+- **`snap_pair()`（默认，最快）**：同时给两块板各发一条"拍一张"（`0xB2`），它们马上拍，拍完就发回来。
+  - 两块板各走一条蓝牙连接，收到命令的时刻会差零到几十毫秒，所以两张图之间也差这么多。
+  - 开机后第一张要先启动相机，会慢约 1 秒。
+  - 连上后调用一次 `sync_clock()`（例子里做了），`pair.skew_ms` 就会给出两张图实际差了多少；不对时就是 `None`，拍照照样能用。
+- **`capture_pair()`（严格同一刻）**：两张图开始曝光的时刻相差 1 ms 以内，但要多等约 0.8 秒。做法是：
   1. **对时**：给每块板发几次 `0xBB`，算出"板子的钟 − 电脑的钟"。
   2. **约好时刻**：选一个稍后的时刻（默认 0.6 秒后），换算成两块板各自的钟上的时间，用 `0xB8 3` 告诉它们在那一刻拍。拍好的图先存在板上。
   3. **取图**：用 `0xBA 3` 把这张图取回来。
   4. **停**：发 `0xB8 0`，板子回到空闲。
-- `pair.skew_ms` 是两张图实际拍摄时刻之差（换算到电脑的钟上），`pair.latency_s` 是从调用到两张图都收到用了多久。实测数字见第 6 节。
+- `pair.skew_ms` 是两张图实际拍摄时刻之差（换算到电脑的钟上），`pair.latency_s` 是从调用到两张图都收到用了多久。`capture_pair()` 的实测数字见第 6 节。
 
 ## 5. 蓝牙协议（自己写客户端时用）
 
@@ -115,7 +120,7 @@ asyncio.run(main())
 
 `vuebuds_xm3.py` 里的 `Board._notify()` 就是按上面的格式拼图的，可以照着看。
 
-## 6. 实测（2026-12-04，两块接在 XM3 上的板，MacBook 直连）
+## 6. `capture_pair()` 实测（2026-12-04，两块接在 XM3 上的板，MacBook 直连）
 
 - **同一刻拍，连续 20 次**：20 次两张都到，0 丢包。
 - **从调用到两张图都收到**：3.0–3.4 秒。
@@ -128,4 +133,4 @@ asyncio.run(main())
 - **第一张就稳**：开过 `prepare()` 以后，每次拍到的亮度和曝光都一样，不用多拍一张取第二张。
 - **单板拍一张**（`snapshot_one.py`）：VGA JPEG 约 25–30 KB，空中传输约 0.2–0.3 秒。
 - **电量**：这两块板上，电源芯片的模拟输出没有接到读电压的那只脚上，可能是焊点或过孔的问题，所以现在**电量总是报"不知道"**。修好硬件后，固件不用改。
-- **待补**：开关机和灯的实测（要人在场按键、看灯）。
+- **开关机和两个灯**：按第 1 节的说明在实物上试过，正常。
