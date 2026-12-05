@@ -409,6 +409,14 @@ void psramCheckStart(void)
   if (m_state != PSRAM_STATE_UNCHECKED) {
     return;
   }
+#ifdef PWR_PSRAM_SKIP
+  // hub #142 (test only): no PSRAM at all, the ring in on-chip RAM; CE# high (R6 pull-up + GPIO)
+  nrf_gpio_pin_set(PSRAM_CSN);
+  nrf_gpio_cfg_output(PSRAM_CSN);
+  m_state = PSRAM_STATE_NO_ID;
+  NRF_LOG_RAW_INFO("[psram] PWR_PSRAM_SKIP: not used\n");
+  return;
+#endif
   if (!psramInit()) {
     m_state = PSRAM_STATE_NO_ID;
     NRF_LOG_RAW_INFO("[psram] boot check: %s, using on-chip RAM\n", psramStateName(m_state));
