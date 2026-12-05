@@ -25,7 +25,7 @@ async def main(count: int, gap: float, out: pathlib.Path):
         for b in (left, right):
             st = await b.status()
             mv, pct = st.get("battery_mv"), st.get("battery_pct")
-            print(f"{b.name}: battery {mv} mV ~{pct} %" if mv else f"{b.name}: battery not read yet")
+            print(f"{b.name}: battery {mv} mV ~{pct} %" if mv else f"{b.name}: battery unknown (not read yet, or this board cannot read it)")
         print("warming the cameras up (first picture after power-on) ...")
         await prepare(left, right)
         out.mkdir(parents=True, exist_ok=True)
