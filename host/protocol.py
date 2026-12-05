@@ -279,13 +279,6 @@ def parse_reply(payload: bytes, now: float) -> Optional[Reply]:
             f["generation"] = body[STATUS.size + 1] if len(body) > STATUS.size + 1 else None
             f["grid_changes"] = (struct.unpack_from("<H", body, STATUS.size + 2)[0]
                                  if len(body) >= STATUS.size + 4 else None)
-            # hub #145 / INTERFACES draft (hub PR #144): battery mV (0 = not read) and % (255 = unknown)
-            if len(body) >= STATUS.size + 7:
-                mv, pct = struct.unpack_from("<HB", body, STATUS.size + 4)
-                f["battery_mv"] = mv or None
-                f["battery_pct"] = None if pct == 255 else pct
-            else:
-                f["battery_mv"] = f["battery_pct"] = None
             return Reply(kind, f, now)
         if kind == R_FRAME:
             return Reply(kind, dict(zip(("seq", "capture_us", "length"), R_FRAME_S.unpack_from(body))), now)

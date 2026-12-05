@@ -3,7 +3,7 @@
 每个阶段(每个合并进 `main` 的 PR)在这里追加一条,**最新的在最上面**。格式见 `CLAUDE.md` 的"开发日志"一节。
 设计和 TODO 见 Obsidian 笔记 `Vuebuds Hm0360迁移对比.md`。
 
-## 2026-12-04 · 接在 XM3 上的那一版：mustardL / R、电源键、两个灯、读电量（待硬件）、PSRAM 省电、给同学的 xm3_demo（PR #73，hub #145）
+## 2026-12-04 · 接在 XM3 上的那一版：mustardL / R、电源键、两个灯、PSRAM 省电、给同学的 xm3_demo（PR #73，hub #145）
 
 - **阶段**：固件 + 工具 + 给同学的例子（Xiaomeng 12-04 定的，用来和同学对接）
 - **改了什么**：
@@ -11,20 +11,18 @@
   - `src/power.c` / `power.h`（新，只编进 V3）：
     - **电源键**：PMIC nIRQ（P0.23，用 SENSE 中断）报 nEN 按下或松开，按住满 1.5 s 就写 CNFG_GLBL SFT_RST = 0b10 关机。开机那一下要先松开，之后的按键才算数。
     - **两个灯**：用 PMIC 的灌电流口自己闪，亮时 1 mA。电源灯 D2：开机常亮 1 s，之后每 4 s 闪 250 ms；关机前快闪 1.5 s。蓝牙灯 D1：没连上灭，连着每 4 s 闪 250 ms，拍照或传图时常亮。
-    - **读电量**：MUX_SEL = 3，AMUX → SAADC AIN0，VBATT = VAMUX × 4.6 / 1.25。空闲时每 60 s 读一次，读完关 AMUX。读数不在 2.5–4.5 V 内就报"不知道"。
-  - `src/ringcmd.c`：R_STATUS 加 3 字节（电压 u16 mV、电量 u8），按 hub PR #144 草案；开发板填 0 / 255。
+    - **读电压**（只在 `POWER_BATTERY` 编译时，打到日志）：MUX_SEL = 3，AMUX → SAADC AIN0，VBATT = VAMUX × 4.6 / 1.25。不经蓝牙上报（Xiaomeng 12-04：读电量那 3 个字节不要了）。
   - `src/psram.c`：V3 上最后一次访问后 5 ms 关 QSPI（deactivate）、停 HFCLK192M，下次访问前再打开（`PSRAM_ALWAYS_ON` 编回原来的行为）。
   - `sysbuild/ipc_radio/prj.conf`：网络核关掉串口控制台。
   - `src/camera.c`：相机唤醒时点亮蓝牙灯。
   - `tools/dk5340.py`：`--cmake`。
-  - `host/`：`protocol.name_side()` / `scan_sides()`；`direct_test.Link` 先按广播名找左右，找不到再用存的 UUID；`ble_identify.py`、`viewer.py` 按前缀找；R_STATUS 解析电量。
+  - `host/`：`protocol.name_side()` / `scan_sides()`；`direct_test.Link` 先按广播名找左右，找不到再用存的 UUID；`ble_identify.py`、`viewer.py` 按前缀找。
   - `xm3_demo/`（新，给同学）：一页中文说明、`vuebuds_xm3.py`（只依赖 bleak）、`capture_pair.py`、`snapshot_one.py`。
     - 默认 `snap_pair()`：同时给两块板发 `0xB2`，马上拍、马上发回（Xiaomeng 12-04 定：直接发命令就行）。
     - `capture_pair()`：`0xBB` 对时 → `0xB8 3` 约定时刻 → `0xBA 3` 取回 → `0xB8 0`，两张开始曝光的时刻差 1 ms 以内。
 - **和 VueBuds 原来行为的差别**（都只在 V3 上，开发板不变，网络核串口那条除外）：
   - 广播名变了；
-  - 多了电源键关机、两个灯、读电量；
-  - R_STATUS 多 3 字节；
+  - 多了电源键关机、两个灯；
   - PSRAM 接口空闲时关掉；
   - 网络核没有串口控制台了（开发板也一样，我们从没用过它）。
 - **为什么**：Xiaomeng 要把接在 XM3 上的两块板给同学用。省电改动来自 hub #142：QSPI 一直开着占了空闲电流 3.6 mA 里的 2.73 mA，网络核串口占 0.13–0.21 mA。
@@ -39,9 +37,8 @@
   - **电源键和两个灯**：Xiaomeng 在实物上试过，没问题。
   - **例子**：在新的 Python 3.15 环境里装 bleak 3.1，从头跑通。
 - **遗留**：
-  - **读电量读不到**：AMUX → P0.04 在这两块板上是悬空的（加下拉读 0、加上拉读满，寄存器、引脚、建立时间都排除了），可能是 B4 / C1 的焊点或过孔。电量先报"不知道"，修好硬件后固件不用改。
-  - `snap_pair()` 的左右时间差没有专门测（Xiaomeng：能用就行）。
-  - 合并要等 hub PR #144 合并。
+  - **读电压读不到**：AMUX → P0.04 在这两块板上是悬空的（加下拉读 0、加上拉读满，寄存器、引脚、建立时间都排除了），可能是 B4 / C1 的焊点或过孔。读电量这一项 Xiaomeng 12-04 定先不做，hub PR #144 的 3 个字节没有加。
+  - `snap_pair()` 只试了 3 对：左右差 30–120 ms，2.7–3.2 s 两张都到；没有再细测（Xiaomeng：能用就行）。
 
 ## 2026-12-04 · power_run.py --then：一次连上、几项接着测（PR #72，hub #134）
 

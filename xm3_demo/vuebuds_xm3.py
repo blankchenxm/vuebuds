@@ -43,7 +43,7 @@ FLAG_REPLY = 0x04      # a reply to 0xB8 / 0xB9 / 0xBA / 0xBB, not part of a pic
 HEADER = struct.Struct("<HHBBIIHHBHB")  # width, height, format, quality, length, capture_us (low 32 bits),
 #                                         frame id, integration, analog gain, digital gain, flags
 R_STATUS, R_FRAME, R_NONE, R_DONE, R_TIME = 1, 2, 3, 4, 5
-STATUS = struct.Struct("<BHBBHIQIQQHHHIBBBBH")  # 55 bytes, then battery mV u16 + % u8 (58)
+STATUS = struct.Struct("<BHBBHIQIQQHHHIBBBBH")  # 55 bytes
 STATUS_NAMES = ("state", "period", "format", "quality", "frames", "oldest_seq", "oldest_us", "newest_seq",
                 "newest_us", "now_us", "used_kb", "total_kb", "skipped", "overwritten", "psram", "synced",
                 "camera", "generation", "grid_changes")
@@ -186,11 +186,7 @@ class Board:
         if not r:
             return None
         body = r[2]
-        f = dict(zip(STATUS_NAMES, STATUS.unpack_from(body)))
-        if len(body) >= STATUS.size + 3:
-            mv, pct = struct.unpack_from("<HB", body, STATUS.size)
-            f["battery_mv"], f["battery_pct"] = (mv or None), (None if pct == 255 else pct)
-        return f
+        return dict(zip(STATUS_NAMES, STATUS.unpack_from(body)))
 
     async def set_jpeg(self, quality: int = 85):
         await self.write(bytes([CMD_FORMAT, FORMAT_JPEG, quality]))

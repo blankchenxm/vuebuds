@@ -365,7 +365,11 @@ void powerInit(void)
     wr(REG_CNFG_CHG_I, chgI & 0xf0);
   }
 #endif
+#ifdef POWER_BATTERY
+  // Battery voltage (hub #145): not in R_STATUS (Xiaomeng 12-04: dropped for now; the AMUX does not reach
+  // P0.04 on the first two XM3 boards). Build with POWER_BATTERY to log it once a minute.
   k_work_schedule(&m_battery_work, K_SECONDS(2));
+#endif
   printk("[power] button armed %s, LEDs: power = D%d, Bluetooth = D%d (%u.%u mA)\n", m_armed ? "now" : "after release",
          LED_POWER + 1, LED_BLE + 1, (LED_BRT + 1) / 10, (LED_BRT + 1) % 10);
 }

@@ -1,6 +1,7 @@
 /*
  * V3 board on the XM3 battery (hub #145): POWER button (S1: press = on, PMIC; hold 1.5 s = off,
- * firmware), the two PMIC LEDs (power, Bluetooth) and the battery voltage (PMIC AMUX -> SAADC).
+ * firmware), the two PMIC LEDs (power, Bluetooth); battery voltage (PMIC AMUX -> SAADC) only in
+ * POWER_BATTERY builds, not reported over BLE (Xiaomeng 12-04).
  * power.c; only built with BOARD_V3, the DK gets the empty inlines below.
  */
 #ifndef POWER_H_
@@ -13,7 +14,7 @@
 void powerInit(void);                           // after pmicInit(), from main()
 void powerConnected(bool connected);            // BLE connection up / down (Bluetooth LED)
 void powerActivity(void);                       // a capture or transfer is going on (LED on; no battery reading)
-void powerBattery(uint16_t *mv, uint8_t *pct);  // last idle reading: mV (0 = none yet), % (255 = unknown)
+void powerBattery(uint16_t *mv, uint8_t *pct);  // POWER_BATTERY builds only: last idle reading (0 / 255 = none)
 #else
 static inline void powerInit(void) {}
 static inline void powerConnected(bool connected) {}

@@ -23,10 +23,6 @@ async def main(count: int, gap: float, out: pathlib.Path, sync: bool):
     left, right = Board(found["L"], "left"), Board(found["R"], "right")
     await asyncio.gather(left.connect(), right.connect())
     try:
-        for b in (left, right):
-            st = await b.status()
-            mv, pct = st.get("battery_mv"), st.get("battery_pct")
-            print(f"{b.name}: battery {mv} mV ~{pct} %" if mv else f"{b.name}: battery unknown (not read yet, or this board cannot read it)")
         if sync:
             print("warming the cameras up (first picture after power-on) ...")
             await prepare(left, right)
