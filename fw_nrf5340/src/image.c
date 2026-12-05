@@ -223,6 +223,25 @@ void imagePrepare(const camera_frame_t *frame)
   }
 }
 
+#ifdef PWR_JPEG_BATCH
+/*
+ * hub #151 (test only): room for one whole JPEG before it goes to the PSRAM in one write: the PNG
+ * encoder's state (not used while JPEG frames go into the ring) plus the RAM after the workspace
+ * (unused when the ring is in the PSRAM). Ends at the end of the frame pool.
+ */
+uint8_t *imageJpegBatchBuf(uint32_t *bytes)
+{
+  extern void *codecPngState;  // codec.c
+  if (!imageCodecReady() || codecPngState == NULL) {
+    *bytes = 0;
+    return NULL;
+  }
+  uint8_t *p = (uint8_t *)codecPngState;
+  *bytes = (uint32_t)((m_ram + m_ram_bytes) - p);
+  return p;
+}
+#endif
+
 uint8_t *imageRam(uint32_t *bytes)
 {
   if (!imageCodecReady()) {

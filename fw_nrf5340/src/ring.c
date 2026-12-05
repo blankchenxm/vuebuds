@@ -6,6 +6,9 @@
 #include "nrf_log.h"
 
 #include "ble.h"
+#ifdef PWR_JPEG_BATCH
+#include "image.h"
+#endif
 #include "codec.h"
 #include "psram.h"
 #include "timers.h"
@@ -323,7 +326,15 @@ typedef struct {
   codec_io_t io;
   uint32_t base, pos, cap, crc;
   bool failed;
+#ifdef PWR_JPEG_BATCH
+  uint8_t *buf;   // hub #151: the JPEG collects here, NULL: straight to the store (as before)
+  uint32_t bcap;
+#endif
 } ring_sink_t;
+
+// hub #151, for the J-Link: store writes made by the JPEG sink, and (PWR_JPEG_BATCH) JPEGs that did not
+// fit the RAM buffer (written out as they came instead), the largest JPEG, the buffer size.
+volatile uint32_t ringJpegWrites, ringJpegBatchFallbacks, ringJpegMaxLen, ringJpegBatchCap;
 
 // Encoder output straight into the ring: free the oldest frames the bytes are about to cover.
 static int32_t sinkWrite(codec_io_t *io, const uint8_t *data, int32_t len)
@@ -333,11 +344,31 @@ static int32_t sinkWrite(codec_io_t *io, const uint8_t *data, int32_t len)
     s->failed = true;
     return 0;
   }
+#ifdef PWR_JPEG_BATCH
+  if (s->buf) {
+    if (s->pos + len <= s->bcap) {
+      memcpy(s->buf + s->pos, data, len);
+      s->crc = crc32_ieee_update(s->crc, data, len);
+      s->pos += len;
+      return len;
+    }
+    // Does not fit: what is collected goes out now, the rest as it comes (the old way).
+    ringJpegBatchFallbacks++;
+    uint8_t *b = s->buf;
+    s->buf = NULL;
+    if (s->pos && (!makeRoom(s->base, s->pos) || !storeWrite(s->base, b, s->pos))) {
+      s->failed = true;
+      return 0;
+    }
+    ringJpegWrites++;
+  }
+#endif
   uint32_t a = s->base + s->pos;
   if (!makeRoom(a, len) || !storeWrite(a, data, len)) {
     s->failed = true;
     return 0;
   }
+  ringJpegWrites++;
   s->crc = crc32_ieee_update(s->crc, data, len);
   s->pos += len;
   return len;
@@ -373,8 +404,27 @@ bool ringAppendJpeg(const camera_frame_t *frame, uint8_t quality, uint32_t seq, 
   uint32_t addr = placeFor(cap);
   ring_sink_t s = {.io = {sinkWrite, noRead, noSeek, NULL}, .base = addr, .cap = cap};
   s.io.ctx = &s;
+#ifdef PWR_JPEG_BATCH
+  if (ringInPsram()) {
+    s.buf = imageJpegBatchBuf(&s.bcap);
+    ringJpegBatchCap = s.bcap;
+  }
+#endif
   uint32_t t0 = systemTimeGetUs();
   int32_t n = codecJpeg(frame->pixels, frame->stride, frame->width, frame->height, quality, &s.io);
+#ifdef PWR_JPEG_BATCH
+  if (n > 0 && !s.failed && s.buf && (uint32_t)n == s.pos) {
+    // hub #151: the whole JPEG in one write (one QSPI wake)
+    if (!makeRoom(addr, s.pos) || !storeWrite(addr, s.buf, s.pos)) {
+      s.failed = true;
+    } else {
+      ringJpegWrites++;
+    }
+  }
+#endif
+  if (n > 0 && (uint32_t)n > ringJpegMaxLen) {
+    ringJpegMaxLen = (uint32_t)n;
+  }
   *encode_us = systemTimeGetUs() - t0;
   if (n <= 0 || s.failed || (uint32_t)n != s.pos) {
     m_stats.write_errors++;

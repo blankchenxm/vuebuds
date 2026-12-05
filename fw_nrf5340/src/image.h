@@ -33,6 +33,9 @@ void imageFormat(uint8_t *format, uint8_t *quality);  // the 0xB3 setting
 bool imageCodecReady(void);  // encoders' workspace set up (first call)
 /* Frame pool RAM past slot 0 and the encoders' workspace (the ring's store without a PSRAM). */
 uint8_t *imageRam(uint32_t *bytes);
+#ifdef PWR_JPEG_BATCH
+uint8_t *imageJpegBatchBuf(uint32_t *bytes);  // hub #151 test: one JPEG in RAM (PNG state + spare)
+#endif
 void imageCommand(const ble_command_t *cmd);
 
 #endif
