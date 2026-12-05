@@ -36,6 +36,15 @@ static void io1PullDown(void)
 {
   NRF_P0->PIN_CNF[14] = (NRF_P0->PIN_CNF[14] & ~GPIO_PIN_CNF_PULL_Msk) |
                         (GPIO_PIN_CNF_PULL_Pulldown << GPIO_PIN_CNF_PULL_Pos);
+#ifdef PWR_PSRAM_PULLS
+  // hub #142 (test only): no floating QSPI lines while the QSPI is idle: SCK (P0.17), SIO0 / 2 / 3
+  // (P0.13 / 15 / 16) pulled down too (the PSRAM's standby current is specified with CLK low).
+  static const uint8_t pins[] = {13, 15, 16, 17};
+  for (int i = 0; i < ARRAY_SIZE(pins); i++) {
+    NRF_P0->PIN_CNF[pins[i]] = (NRF_P0->PIN_CNF[pins[i]] & ~GPIO_PIN_CNF_PULL_Msk) |
+                               (GPIO_PIN_CNF_PULL_Pulldown << GPIO_PIN_CNF_PULL_Pos);
+  }
+#endif
 }
 
 /* Errata 159: QSPI transfers need HFCLK / 2 (64 MHz CPU); CPU_128MHZ builds drop to it meanwhile. */
