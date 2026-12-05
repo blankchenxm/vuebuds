@@ -481,6 +481,19 @@ void capture_init(const camera_mode_info_t *info)
   nrfx_gpiote_trigger_enable(m_gpiote, CAM_FRAME_VALID, true);
 }
 
+#ifdef PWR_CAPTURE_IDLE
+/* hub #142 (test only): the line counter (TIMER1) runs only while MCLK does (camera awake). */
+void capture_line_counter_run(bool on)
+{
+  if (on) {
+    LINE_COUNTER->TASKS_CLEAR = 1;
+    LINE_COUNTER->TASKS_START = 1;
+  } else {
+    LINE_COUNTER->TASKS_STOP = 1;
+  }
+}
+#endif
+
 void capture_uninit(void)
 {
   group_disable(CAPTURE_GROUP_ARM);

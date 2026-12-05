@@ -65,6 +65,10 @@ void capture_mclk_enable(bool enable)
     MCLK_TIMER->TASKS_STOP = 1;
   }
   m_running = enable;
+#ifdef PWR_CAPTURE_IDLE
+  extern void capture_line_counter_run(bool on);
+  capture_line_counter_run(enable);
+#endif
 }
 
 bool capture_mclk_running(void)
