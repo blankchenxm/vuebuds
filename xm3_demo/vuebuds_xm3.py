@@ -117,7 +117,7 @@ class Board:
             await self.client.disconnect()
 
     async def write(self, data: bytes):
-        await self.client.write_gatt_char(CONTROL_UUID, data, response=True)
+        await self.client.write_gatt_char(CONTROL_UUID, data, response=False)  # write without response (the control characteristic)
 
     # ---- notifications ----
 

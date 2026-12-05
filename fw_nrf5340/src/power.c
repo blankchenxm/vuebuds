@@ -201,9 +201,15 @@ static uint8_t percentOf(uint16_t mv)
   return 100;
 }
 
+#ifdef POWER_AMUX_DEBUG
+static nrf_saadc_resistor_t m_dbg_res = NRF_SAADC_RESISTOR_DISABLED;
+#endif
 static int saadcMv(uint16_t *amux_mv)
 {
   nrfx_saadc_channel_t ch = NRFX_SAADC_DEFAULT_CHANNEL_SE(NRF_SAADC_INPUT_AIN0, 0);
+#ifdef POWER_AMUX_DEBUG
+  ch.channel_config.resistor_p = m_dbg_res;
+#endif
   ch.channel_config.gain = NRF_SAADC_GAIN1_4;  // internal 0.6 V reference -> 2.4 V full scale
   ch.channel_config.acq_time = NRF_SAADC_ACQTIME_40US;
   int err = nrfx_saadc_init(NRFX_SAADC_DEFAULT_CONFIG_IRQ_PRIORITY);
@@ -247,6 +253,14 @@ static void batteryRead(void)
     return;
   }
   uint32_t mv = (uint32_t)amux * 4600 / 1250;
+  if (mv < 2500 || mv > 4500) {
+    // Not a Li-ion voltage: AMUX not reaching AIN0 (on the first two V3 boards on XM3 the pin floats,
+    // hub #145): report "not read" instead of a wrong number.
+    printk("[power] battery: AMUX %u mV -> %u mV is not a battery voltage, reported as unknown\n", amux, mv);
+    m_battery_mv = 0;
+    m_battery_pct = 255;
+    return;
+  }
   m_battery_mv = (uint16_t)mv;
   m_battery_pct = percentOf(m_battery_mv);
   printk("[power] battery %u mV (AMUX %u mV) ~%u %%\n", m_battery_mv, amux, m_battery_pct);
@@ -302,6 +316,27 @@ void powerInit(void)
     gpio_add_callback(gpio0, &m_nirq_cb);
     gpio_pin_interrupt_configure(gpio0, NIRQ_PIN, GPIO_INT_EDGE_FALLING);
   }
+#ifdef POWER_AMUX_DEBUG
+  {
+    static const uint8_t sel[] = {0x0, 0x3, 0x9, 0xA, 0x3, 0x3, 0x3};
+    static const nrf_saadc_resistor_t res[] = {0, 0, 0, 0, NRF_SAADC_RESISTOR_PULLDOWN, NRF_SAADC_RESISTOR_PULLUP,
+                                               NRF_SAADC_RESISTOR_DISABLED};
+    uint8_t chgI = 0;
+    rd(REG_CNFG_CHG_I, &chgI);
+    for (int i = 0; i < ARRAY_SIZE(sel); i++) {
+      uint8_t back = 0;
+      wr(REG_CNFG_CHG_I, (chgI & 0xf0) | sel[i]);
+      rd(REG_CNFG_CHG_I, &back);
+      m_dbg_res = res[i];
+      k_msleep(20);
+      uint16_t mv = 0;
+      int e = saadcMv(&mv);
+      printk("[power] AMUX debug: MUX_SEL 0x%x (CNFG_CHG_I 0x%02x -> 0x%02x), SAADC resistor %d: %u mV (err %d)\n", sel[i], chgI, back, res[i], mv, e);
+    }
+    wr(REG_CNFG_CHG_I, chgI & 0xf0);
+    m_dbg_res = NRF_SAADC_RESISTOR_DISABLED;
+  }
+#endif
   k_work_schedule(&m_battery_work, K_SECONDS(2));
   printk("[power] button armed %s, LEDs: power = D%d, Bluetooth = D%d (%u.%u mA)\n", m_armed ? "now" : "after release",
          LED_POWER + 1, LED_BLE + 1, (LED_BRT + 1) / 10, (LED_BRT + 1) % 10);
