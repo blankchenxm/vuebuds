@@ -308,9 +308,18 @@ static void qspiIdleNow(void)
 #ifdef PWR_PSRAM_HALFSLEEP
   cinstr(CMD_HALF_SLEEP, NRF_QSPI_CINSTR_LEN_1B, NULL, NULL);
 #endif
+#ifdef PWR_PSRAM_UNINIT
+  // QSPI off entirely (ENABLE = 0); CE# stays high (R6 100 k pull-up), SCK held low (PSRAM
+  // standby current is specified with CLK low).
+  nrfx_qspi_uninit();
+  m_inited = false;
+  nrf_gpio_pin_clear(PSRAM_SCK);
+  nrf_gpio_cfg_output(PSRAM_SCK);
+#else
   nrf_clock_hfclk_div_t div = clockEnter();
   nrfx_qspi_deactivate();
   clockLeave(div);
+#endif
   nrf_clock_task_trigger(NRF_CLOCK, NRF_CLOCK_TASK_HFCLK192MSTOP);
   m_idle = true;
 }
@@ -326,9 +335,13 @@ static void qspiWake(void)
   for (int i = 0; i < 1000 && !nrf_clock_event_check(NRF_CLOCK, NRF_CLOCK_EVENT_HFCLK192MSTARTED); i++) {
     k_busy_wait(1);
   }
+#ifdef PWR_PSRAM_UNINIT
+  qspiStart(&m_config);  // init + 192 MHz clock + activate
+#else
   nrf_clock_hfclk_div_t div = clockEnter();
   nrfx_qspi_activate(true);
   clockLeave(div);
+#endif
 #ifdef PWR_PSRAM_HALFSLEEP
   // Half sleep exit: CE# low >= tXPHS (60 ns), then tXHS (150 us) before the next command. A
   // 1-byte read-ID-style custom instruction gives the CE# pulse.
