@@ -204,9 +204,15 @@ static uint8_t percentOf(uint16_t mv)
 #ifdef POWER_AMUX_DEBUG
 static nrf_saadc_resistor_t m_dbg_res = NRF_SAADC_RESISTOR_DISABLED;
 #endif
+#ifdef POWER_AMUX_DEBUG
+static nrf_saadc_input_t m_dbg_input = NRF_SAADC_INPUT_AIN0;
+#define SAADC_INPUT m_dbg_input
+#else
+#define SAADC_INPUT NRF_SAADC_INPUT_AIN0
+#endif
 static int saadcMv(uint16_t *amux_mv)
 {
-  nrfx_saadc_channel_t ch = NRFX_SAADC_DEFAULT_CHANNEL_SE(NRF_SAADC_INPUT_AIN0, 0);
+  nrfx_saadc_channel_t ch = NRFX_SAADC_DEFAULT_CHANNEL_SE(SAADC_INPUT, 0);
 #ifdef POWER_AMUX_DEBUG
   ch.channel_config.resistor_p = m_dbg_res;
 #endif
@@ -335,6 +341,28 @@ void powerInit(void)
     }
     wr(REG_CNFG_CHG_I, chgI & 0xf0);
     m_dbg_res = NRF_SAADC_RESISTOR_DISABLED;
+    // hub #145 self-checks: the SAADC chain on internal inputs; AIN0 with MUX_SEL 3 after a long settle,
+    // read back around the conversion; PMIC on/off state.
+    uint16_t mv = 0;
+    m_dbg_input = NRF_SAADC_INPUT_VDD;
+    int e = saadcMv(&mv);
+    printk("[power] AMUX debug: SAADC VDD = %u mV x? (gain 1/4: VDD direct, expect ~1800) err %d\n", mv, e);
+    m_dbg_input = NRF_SAADC_INPUT_VDDHDIV5;
+    e = saadcMv(&mv);
+    printk("[power] AMUX debug: SAADC VDDH/5 = %u mV (VDDH tied to +1V8: expect ~360) err %d\n", mv, e);
+    m_dbg_input = NRF_SAADC_INPUT_AIN0;
+    uint8_t b1 = 0, b2 = 0, st = 0, gl = 0;
+    wr(REG_CNFG_CHG_I, (chgI & 0xf0) | MUX_SEL_VBATT);
+    k_msleep(200);
+    rd(REG_CNFG_CHG_I, &b1);
+    e = saadcMv(&mv);
+    rd(REG_CNFG_CHG_I, &b2);
+    rd(REG_STAT_GLBL, &st);
+    rd(REG_CNFG_GLBL, &gl);
+    printk("[power] AMUX debug: MUX_SEL 3 after 200 ms: %u mV (CNFG_CHG_I 0x%02x / 0x%02x around it, STAT_GLBL 0x%02x, CNFG_GLBL 0x%02x) err %d\n",
+           mv, b1, b2, st, gl, e);
+    printk("[power] AMUX debug: P0.04 PIN_CNF 0x%08x (MCUSEL [30:28]), GPIO DIR 0x%08x\n", NRF_P0->PIN_CNF[4], NRF_P0->DIR);
+    wr(REG_CNFG_CHG_I, chgI & 0xf0);
   }
 #endif
   k_work_schedule(&m_battery_work, K_SECONDS(2));
