@@ -314,9 +314,19 @@ volatile uint32_t psramWakes, psramWakeUsLast, psramWakeUsMax;
 
 static void qspiIdleNow(void)
 {
+#ifdef PWR_PSRAM_ONLY_ID
+  if (m_idle || !m_inited) {
+#else
   if (m_idle || !m_inited || !m_present) {
+#endif
     return;
   }
+#ifdef PWR_PSRAM_RESET_IDLE
+  // hub #142 (test only, loses the PSRAM contents): the PSRAM back to its power-up state before idling
+  cinstr(CMD_RESET_EN, NRF_QSPI_CINSTR_LEN_1B, NULL, NULL);
+  cinstr(CMD_RESET, NRF_QSPI_CINSTR_LEN_1B, NULL, NULL);
+  k_busy_wait(100);
+#endif
   nrf_clock_hfclk_div_t div = clockEnter();
   nrfx_qspi_deactivate();
   clockLeave(div);
@@ -424,6 +434,17 @@ void psramCheckStart(void)
   nrf_gpio_cfg_output(PSRAM_CSN);
   m_state = PSRAM_STATE_NO_ID;
   NRF_LOG_RAW_INFO("[psram] PWR_PSRAM_SKIP: not used\n");
+  return;
+#endif
+#ifdef PWR_PSRAM_ONLY_ID
+  // hub #142 (test only): init + reset + read ID, then the QSPI goes idle; the ring stays in on-chip RAM
+  psramInit();
+  k_mutex_lock(&psramLock, K_FOREVER);
+  qspiIdleNow();
+  k_mutex_unlock(&psramLock);
+  m_state = PSRAM_STATE_NO_ID;
+  m_present = false;
+  NRF_LOG_RAW_INFO("[psram] PWR_PSRAM_ONLY_ID: ID read, QSPI idle, not used\n");
   return;
 #endif
   if (!psramInit()) {
