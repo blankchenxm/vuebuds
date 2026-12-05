@@ -65,6 +65,7 @@ void capture_mclk_enable(bool enable)
     MCLK_TIMER->TASKS_STOP = 1;
   }
   m_running = enable;
+  capture_line_counter_run(enable);  // hub #142: TIMER1 only while the camera is awake
 }
 
 bool capture_mclk_running(void)
