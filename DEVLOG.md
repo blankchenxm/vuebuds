@@ -3,6 +3,44 @@
 每个阶段(每个合并进 `main` 的 PR)在这里追加一条,**最新的在最上面**。格式见 `CLAUDE.md` 的"开发日志"一节。
 设计和 TODO 见 Obsidian 笔记 `Vuebuds Hm0360迁移对比.md`。
 
+## 2026-12-05 · 环里的原图取的时候压成 JPEG（0xBD，默认 q85）、运行时改自动曝光的上限（0xB6 2）（PR #?，hub #163）
+
+- **阶段**：接口实现（INTERFACES C2「存原图、取的时候压成 JPEG；运行时改最长曝光」，hub PR #162，Xiaomeng 12-05 批）
+- **改了什么**：
+  - `src/ringcmd.c` / `ringcmd.h`：`0xBD <格式> [<质量>]` 取图格式，开机默认 `2 85`，设一次一直有效，`0xBC` / 重启回默认，不回复。
+    - 环里存的是原图、取图格式是 JPEG 时，`0xBA` 先压后发：按 8 行一条从 PSRAM 读原图，用同一个编码器压。
+    - 输出先放片内缓冲区（PNG 状态区 + 剩下的 RAM，#151），放不下就把已经压好的搬进 PSRAM 后面那 512 KB，接着压，质量不变；那块也拿不到才按存的样子发。
+    - 读条时顺手算原图的 CRC，和存的时候比，对不上就不发，回 `R_NONE` **6**。
+    - `R_FRAME` 和帧头的长度 = JPEG 长度，格式 2，质量 = 取图格式的质量，帧头标志加 **0x20**。
+    - J-Link 计数：`ringcmdFetchMoved`、`ringcmdFetchRawFallbacks`、`ringcmdFetchBadCrc`。测试选项 `RINGCMD_FETCH_RAM_CAP` 把片内那部分调小。
+  - `src/codec_jpeg.c`：JPEG 编码器加互斥锁（主线程的环存 JPEG / `0xB2` 和取图线程共用一个状态）。
+  - `src/image.c` / `image.h`：PSRAM 输出区（512 KB）加锁：`0xB2` 压图发图时等锁，取图线程只试一下（`imageOutTake()`）。`imageJpegBatchBuf()` 开发板上也能用。
+  - `src/camera.c` / `camera.h`、`image.c`、`snapshot.c`：`0xB6 2 <最长积分行数> <防闪烁步长>`。
+    - 自动曝光，用给的上限；0 = 配置表默认。超范围取最近的允许值：最长积分 2 – 帧长 − 4（VGA 512、QVGA 272、QQVGA 152），步长 1 – 最长积分。
+    - 相机醒着时写，环里是拍完一张、进 S2 之前写，从下一次唤醒起生效。
+    - `0xB6 0` 把上限恢复成默认，`0xB6 1` 固定曝光，三种用法后发的生效。
+  - `src/ble.h`：`BLE_HEADER_FETCH_ENCODED 0x20`。`src/main.c`：`0xBD` 交给 ringcmd。
+  - `host/protocol.py`：`fetch_format_command()`、`set_ae_limit_command()`、`HEADER_FETCH_ENCODED`、`R_NONE` 原因 6。
+  - 取原图来分析的脚本，存原图时先发 `0xBD 0`：`m2_test.py`、`ring_period_test.py`、`ae_check.py`（这两个也会取帧，12-05 核对）、`v3_bringup.py --format raw`、`direct_accept.py ring3 --format raw`（新选项）。
+  - `power_run.py`：`--fetch-raw`（不加时，存原图取到的是 JPEG）。`direct_test.py`：`VUEBUDS_BY_UUID=1` 只按存的 UUID 找板（XM3 上的两块和桌上的同名）。
+- **和 VueBuds 原来行为的差别**：都是接口里批过的。
+  - 不发 `0xBD` 时，环里的原图取出来是 JPEG q85，原来是原图。
+  - `0xB6 0` 会把最长曝光恢复成默认，原来上限只能编译时改。
+  - JPEG 编码器、PSRAM 输出区的锁只在两条线程同时用时才起作用。
+- **验证**（两块桌上的板，本 PR 镜像，VGA 每秒 1 张存原图，环开着、两块板都连着）：
+  - 不发 `0xBD`：按时间取 5 对 + 左板单取 3 张，全是 JPEG q85，能解码（640 × 480），帧头标志 0x28（0x20 + 0x08），帧号、拍摄时间和 `R_FRAME` 对得上。取的过程中左右各存 26 张，0 跳。
+  - **取一张**：右板约 1.2 s（压 0.67 s + 发 0.44 s），左板约 2.6 s（压 0.5–0.68 s + 发 1.69 s；macOS 给左板的连接慢，#151 存 JPEG 时也一样）。**取一对**：2.55–2.73 s。
+  - `0xBD 0`：取到原图（307,200 B，没有 0x20），18.8 s。`0xBD 2 60`：取到 q60 的 JPEG（19 KB）。环里存的是 JPEG 时发 `0xBD 2 60`：照原样发（q85，标志 0x08）。`0xBC` 重启后：回到 JPEG q85。
+  - 片内缓冲区调到 8 KB（`RINGCMD_FETCH_RAM_CAP=8192`）：33 KB 的 JPEG 搬进 PSRAM（RTT "via PSRAM"），仍是 q85，能解码。
+  - `0xB6 2 22 22`：之后取的每张积分 22 行（原来 173）。`0xB6 2 0 0` 和 `0xB6 0` 都回到 173 行。相机照旧每张之间睡，环没跳帧。
+  - `direct_accept.py ring3`（存 JPEG，120 s）：左右各 121 帧，skipped 0，CRC 5/5，解码 5/5，取一对中位 2.50 s。
+  - **取的时候压花多少电**（左板，PPK2 3.7 V，各 5 分钟）：存原图、不取 2.753 mA；存原图、每约 12.7 s 取一对（24 对，取一对 2.55–2.82 s）3.054 mA，多 0.30 mA，折合左板每取一张约 3.8 mA·s。两遍都 0 跳。
+- **遗留 / 下一步**：
+  - `0xB2` / `0xB8 1` 要不要也跟着取图格式走，等 Xiaomeng 定。
+  - "开发脚本默认改成存原图"另开一个 PR。
+  - `m2_test.py` 要接桥，这次桥没接在 Mac 上，没跑。
+  - `R_NONE 6` 没有实际触发过：PSRAM 没坏，没有办法造出 CRC 不对的帧。
+
 ## 2026-12-05 · 环里的 JPEG 先在片内 RAM 攒满，再一次写进 PSRAM（PR #75，hub #151）
 
 - **阶段**：省电（hub #151，功耗优化的最后一项；Xiaomeng 12-05："可以的，进正式固件"）
