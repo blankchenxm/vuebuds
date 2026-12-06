@@ -11,6 +11,10 @@
 #include "capture.h"
 #include "event.h"
 #include "timers.h"
+#include "ratetrace.h"
+#ifdef RATE_TRACE
+uint64_t rateRefUs;
+#endif
 #include "timesync.h"
 #include "ringcmd.h"
 #include "ring.h"
@@ -173,6 +177,10 @@ void snapshotFrameDone(void)
   if (!m_busy) {
     return;
   }
+#ifdef RATE_TRACE
+  rateRefUs = m_ring_T_local;
+#endif
+  RT("done");
   uint32_t now = systemTimeGetMs();
   const capture_stats_t *stats = capture_stats();
   NRF_LOG_RAW_INFO("%08d [snap] picture %u: request -> 1st FVLD %u ms -> done %u ms\n", now, m_count + 1,
@@ -192,6 +200,7 @@ void snapshotFrameDone(void)
   if (ok) {
     imagePrepare(&frame);  // exposure over I2C: before S2, which turns I2C off (~3 ms of the 13)
     cameraApplyAeLimit();  // 0xB6 2: a changed ceiling, while the sensor is still awake (hub #163)
+    RT("prepared");
     if (sleep) {
       cameraSleepOnFrameBoundary();
     }
@@ -250,6 +259,7 @@ void snapshotFrameDone(void)
     bool send = kind == PIC_REQUEST || m_ring_send;
     m_ring_send = false;
     bool stored = ringcmdStore(&frame, send);
+    RT("stored");
     if (!stored && kind == PIC_RING) {
       m_ring_skips++;
     }
@@ -273,6 +283,7 @@ void snapshotFrameDone(void)
 
 void snapshotAsleep(void)
 {
+  RT("asleep event");
   cameraAsleep();
   if (cameraIsAsleep()) {
     ringSchedule();
@@ -527,9 +538,11 @@ static void ringSchedule(void)
   m_request_ms = systemTimeGetMs() + (uint32_t)((local - now_l) / 1000);
   m_busy = true;
   if (m_s2 && !cameraExposureManual()) {
+    RT("arm");
     if (!m_ring_defer_arm) {
       cameraArmSlot(SNAPSHOT_SLOT, 0);
     }
+    RT("armed");
     if (!cameraWakeAt(local)) {
       NRF_LOG_RAW_INFO("%08d [ring] hardware wake failed, waking now\n", systemTimeGetMs());
       cameraWake();
