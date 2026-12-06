@@ -101,7 +101,8 @@ def main():
                     help="idle: connected, ring stopped; ring: 0xB8 2; ring-fixed: ring with fixed exposure "
                          "(camera stays awake); ring-fetch: ring + a pair fetch every --fetch-every s; "
                          "timed: 0xB8 1 (a picture sent every period)")
-    ap.add_argument("--format", choices=sorted(FORMATS), default="jpeg85", help="0xB3 before starting; raw: frames "
+    ap.add_argument("--format", choices=sorted(FORMATS), default="raw", help="0xB3 before starting (raw by default since "
+                    "12-05, Xiaomeng; the #134 / #142 / #151 measurements used jpeg85); raw: frames "
                     "fetched from the ring come as JPEG q85 (firmware default 0xBD 2 85, hub #163) unless --fetch-raw")
     ap.add_argument("--fetch-raw", action="store_true", help="0xBD 0: fetch raw ring frames as stored (300 KB each)")
     ap.add_argument("--period", type=int, default=1000, help="ms")

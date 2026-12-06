@@ -3,6 +3,17 @@
 每个阶段(每个合并进 `main` 的 PR)在这里追加一条,**最新的在最上面**。格式见 `CLAUDE.md` 的"开发日志"一节。
 设计和 TODO 见 Obsidian 笔记 `Vuebuds Hm0360迁移对比.md`。
 
+## 2026-12-05 · 开发脚本默认存原图（PR #77，hub #163）
+
+- **阶段**：工具（Xiaomeng 12-05 定的三条里的第 1 条，等 `0xBD` 做好以后做）
+- **改了什么**：
+  - `host/power_run.py`：`--format` 默认从 `jpeg85` 改成 `raw`（#134 / #142 / #151 的测量用的是 jpeg85，要比较时显式写 `--format jpeg85`）。
+  - `host/direct_accept.py`：`time`、`reconnect`、`ring3` 都默认存原图（原来写死 JPEG q85）。`ring3 --format jpeg85` 保留，`--fetch-raw` 取原图。
+    - 取回来的是取的时候压的 JPEG（帧头 0x20），CRC 改由板子核对：RTT 里 `sent N (… from raw …): raw crc ok` 算对上，坏的板子不会发。
+    - 抽查帧改成从"停环时还在环里的帧"里挑，原图的环只放 25 张。
+  - 没改的：`xm3_demo/`（给同学，走 `0xB2`）；`direct_test.py pictures` 和 `stereo.py`（走 `0xB2`，原图要传好几秒；`stereo.py` 本来就默认原图）。`0xB2` 跟不跟取图格式走还没定。
+- **验证**：两块桌上的板（main 6bcfe5c），`direct_accept.py ring3`（默认存原图，60 s，`--rtt`）：左右各存满 25 张，skipped 0；各抽 5 张都是 JPEG（约 33.5 KB），能解码，板上 CRC 5/5；取一对中位 2.80 s。
+
 ## 2026-12-05 · 环里的原图取的时候压成 JPEG（0xBD，默认 q85）、运行时改自动曝光的上限（0xB6 2）（PR #76，hub #163）
 
 - **阶段**：接口实现（INTERFACES C2「存原图、取的时候压成 JPEG；运行时改最长曝光」，hub PR #162，Xiaomeng 12-05 批）
