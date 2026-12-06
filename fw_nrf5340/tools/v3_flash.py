@@ -6,8 +6,11 @@
 For the sw-mac settings page: camera.flash.command =
   python3 ~/vuebuds-fw/v3/v3_flash.py --serial {serial} --image {image}
 
-- Only the two V3 J-Links are accepted: 53001962 = left (V3L), 53001982 = right (V3R). Anything
-  else (the bridge, a DK) is refused before anything is touched.
+- Only the two V3 J-Links are accepted (53001962, 53001982). Anything else (the bridge, a DK) is
+  refused before anything is touched. Which board a J-Link is plugged into is read from the chip
+  (Bluetooth address in the network-core FICR, read only) and checked against KNOWN_BOARDS: the image
+  must be for that side (V3L / V3R), an unknown board is refused, and --expect desk|xm3 also checks
+  which pair it is (hub #195, 12-06: the probes get moved between the desk and the earbud boards).
 - The image must be for that board: the manifest.json next to it (written by v3_images.py) names
   the board of each file; an image of the other side is refused.
 - Programs the application core only (the four images share the same network core), erasing just
@@ -40,7 +43,16 @@ import subprocess
 import sys
 import time
 
-BOARDS = {"53001962": "V3L", "53001982": "V3R"}
+BOARDS = {"53001962": "V3L", "53001982": "V3R"}  # the two V3 J-Links (which board each is plugged into can change)
+# Which board a J-Link is plugged into is read from the chip, not assumed from the J-Link (hub #195,
+# 12-06: the two probes were swapped between the desk boards and the XM3 earbud boards). Bluetooth
+# identity address = network-core FICR DEVICEADDR (what the firmware logs as "[ble] address -> ...").
+KNOWN_BOARDS = {
+    "DD:C9:F2:D9:59:42": ("V3L", "desk"),
+    "EC:43:66:7E:29:1E": ("V3R", "desk"),
+    "E0:A5:65:DB:66:DF": ("V3L", "xm3"),  # left earbud, on the XM3 battery
+    "EE:B8:92:D7:D1:92": ("V3R", "xm3"),  # right earbud, on the XM3 battery
+}
 NET_IMAGE = "net_ipc_radio.hex"
 
 
@@ -83,6 +95,18 @@ def image_board(image):
     return None, None
 
 
+def board_address(serial):
+    """The board's Bluetooth identity address from its network-core FICR (read only, no halt): (addr, error)."""
+    code, out = run(["read", "--serial-number", serial, "--core", "Network", "--address", "0x01FF02A4",
+                     "--bytes", "8"], timeout=60)
+    m = re.search(r"0x01FF02A4:\s*([0-9A-Fa-f]{8})\s+([0-9A-Fa-f]{8})", out)
+    if code or not m:
+        return None, out[-300:]
+    lo, hi = int(m.group(1), 16), int(m.group(2), 16)
+    value = ((hi & 0xFFFF) | 0xC000) << 32 | lo  # random static: the two top bits set
+    return ":".join(f"{(value >> (8 * i)) & 0xFF:02X}" for i in range(5, -1, -1)), None
+
+
 def hex_bytes(path, address, n):
     """n bytes of an Intel HEX file at address (0xFF where the file has none)."""
     out, base = bytearray(b"\xff" * n), 0
@@ -105,7 +129,10 @@ def program(serial, image, core):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("--serial", required=True, help="J-Link serial number: 53001962 (left) or 53001982 (right)")
+    ap.add_argument("--serial", required=True, help="J-Link serial number: 53001962 or 53001982 (the board it is "
+                                                    "plugged into is read from the chip)")
+    ap.add_argument("--expect", choices=["desk", "xm3"],
+                    help="also refuse unless the board is a desk board / an XM3 earbud board")
     ap.add_argument("--image", required=True, help="application-core .hex (V3L_VGA.hex ...)")
     ap.add_argument("--allow-recover", action="store_true",
                     help="if the cores are locked / protected: full erase (recover), then network + application core")
@@ -120,8 +147,6 @@ def main():
     board, entry = image_board(image)
     if board is None:
         fail(2, f"{image.name}: unknown board (not in manifest.json, name not V3L_ / V3R_)")
-    if board != BOARDS[serial]:
-        fail(2, f"{image.name} is for {board}, but J-Link {serial} is {BOARDS[serial]}")
     if entry:
         say(f"{image.name}: {entry.get('board')} {entry.get('mode')}, commit {entry.get('commit')}")
 
@@ -139,6 +164,22 @@ def main():
         fail(4, f"J-Link {serial} is held by another program (RTT viewer / logger, JLinkExe ...): close it and "
                 f"try again. Nothing was changed. ({out.splitlines()[-1].strip() if out else ''})")
     net_ok = code == 0 and "access is enabled" in out
+
+    # Which board is this? (read only) The image must be for it; unknown boards are refused.
+    addr, err = board_address(serial)
+    if addr is None:
+        fail(3, f"could not read the board's Bluetooth address over J-Link {serial} (FICR); nothing was changed. "
+                f"nrfutil said: {err}")
+    known = KNOWN_BOARDS.get(addr)
+    if known is None:
+        fail(2, f"J-Link {serial} is plugged into an unknown board ({addr}); nothing was changed")
+    if known[0] != board:
+        fail(2, f"J-Link {serial} is plugged into {known[0]} ({known[1]}, {addr}), but {image.name} is for {board}; "
+                "nothing was changed")
+    if a.expect and known[1] != a.expect:
+        fail(2, f"J-Link {serial} is plugged into the {known[1]} board {known[0]} ({addr}), not a {a.expect} board; "
+                "nothing was changed")
+    say(f"J-Link {serial} -> {known[0]} ({known[1]} board, {addr})")
     if net_ok:
         # Empty, or another program than our net_ipc_radio.hex (hub #119: new boards came with a
         # factory program on both cores): program the network core first. Compared: its first 16 bytes
