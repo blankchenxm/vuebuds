@@ -16,9 +16,13 @@ For the sw-mac settings page: camera.flash.command =
   with a factory program), it is programmed first. The ring is in PSRAM and is lost
   on any reset anyway.
 - If the network core is locked or not running (a new chip, or after a full erase elsewhere) or the
-  application core is protected, it recovers the chip (full erase of both cores; Xiaomeng agreed for
-  these two boards on 2026-11-22, hub #83), programs the network core (net_ipc_radio.hex next to the
-  image) and then the application core (about +30 s).
+  application core is protected, it stops and says so (exit 3). Only with --allow-recover does it
+  recover the chip (full erase of both cores, UICR included), program the network core
+  (net_ipc_radio.hex next to the image) and then the application core (about +30 s). Until 12-06 it
+  recovered on its own (Xiaomeng agreed for the two desk boards on 2026-11-22, hub #83); hub 12-06:
+  never on its own, a failed read (a J-Link held by another program) looked like a locked core.
+- A J-Link that another program holds (RTT viewer / logger, "maximum number of connections") is
+  reported as such (exit 4), nothing is touched.
 - Two boards can be flashed at the same time (one process per serial number).
 
 Exit codes: 0 flashed + verified + reset; 2 refused (serial / image / board mismatch); 3
@@ -103,6 +107,8 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--serial", required=True, help="J-Link serial number: 53001962 (left) or 53001982 (right)")
     ap.add_argument("--image", required=True, help="application-core .hex (V3L_VGA.hex ...)")
+    ap.add_argument("--allow-recover", action="store_true",
+                    help="if the cores are locked / protected: full erase (recover), then network + application core")
     a = ap.parse_args()
 
     serial = a.serial.strip().lstrip("0")
@@ -129,6 +135,9 @@ def main():
     code, out = run(["protection-get", "--serial-number", serial, "--core", "Network"], timeout=60)
     if code and "LOW_VOLTAGE" in out:
         fail(4, f"J-Link {serial} sees no target voltage (LOW_VOLTAGE): board not powered or debug FPC not plugged in")
+    if code and ("maximum number of connections" in out or "Cannot connect to the probe" in out):
+        fail(4, f"J-Link {serial} is held by another program (RTT viewer / logger, JLinkExe ...): close it and "
+                f"try again. Nothing was changed. ({out.splitlines()[-1].strip() if out else ''})")
     net_ok = code == 0 and "access is enabled" in out
     if net_ok:
         # Empty, or another program than our net_ipc_radio.hex (hub #119: new boards came with a
@@ -149,6 +158,9 @@ def main():
         say(f"programming the application core of {BOARDS[serial]} (J-Link {serial})")
         code, out = program(serial, image, "application")
     if not net_ok or (code and "protect" in out.lower()):
+        if not a.allow_recover:
+            fail(3, "network core locked / not running, or access port protected; not recovering (full erase "
+                    f"of both cores, UICR included) without --allow-recover. nrfutil said: {out[-300:]}")
         say("network core locked / not running, or access port protected: recover (full erase of both cores), "
             "then network + application core")
         net = image.parent / NET_IMAGE

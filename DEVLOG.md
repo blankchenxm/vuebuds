@@ -3,6 +3,19 @@
 每个阶段(每个合并进 `main` 的 PR)在这里追加一条,**最新的在最上面**。格式见 `CLAUDE.md` 的"开发日志"一节。
 设计和 TODO 见 Obsidian 笔记 `Vuebuds Hm0360迁移对比.md`。
 
+## 2026-12-06 · v3_flash.py 不再自己整片擦除（PR #?，hub #160）
+
+- **阶段**：工具 / 修 bug
+- **改了什么**：`fw_nrf5340/tools/v3_flash.py`
+  - 网络核读不到、或者看起来"锁住 / 保护"时，**停下来报错（exit 3）**，附上 nrfutil 的原话。只有加 `--allow-recover` 才会走 recover（整片擦除两个核，含 UICR），再烧网络核和应用核。原来是自动走 recover（Xiaomeng 11-22 同意过，只针对桌上两块板，hub #83）。
+  - J-Link 被别的程序占着（`maximum number of connections` / `Cannot connect to the probe`）时，直接报"被占用、什么都没动"（exit 4）。
+- **为什么**：12-06 右板烧录失败，脚本转去 recover，只是因为缺网络核镜像文件才没执行。原因是我的测试脚本中途出错时留下 6 个孤儿 JLinkExe（RTT），把右板 J-Link 的连接数占满了。读保护状态失败被当成了"网络核被锁"。hub 12-06：recover 不能自动做，接着 XM3 的两块板重烧时绝不能走到这一步。
+- **验证**：
+  - 桌上两块板正常烧录照旧（OK、读回校验、复位）。
+  - "被占用"的报错按 12-06 实际看到的 nrfutil 原话匹配。
+  - "锁住"那条路没有能安全触发的板子，没上板验，按代码核对。
+- **遗留 / 下一步**：sw-mac 设置页用的烧录命令不变，只是不会再自己 recover。真要 recover 时由人加 `--allow-recover`。
+
 ## 2026-12-05 · 曝光上限测试脚本和分析脚本（PR #78，hub #134 C3）
 
 - **阶段**：工具
