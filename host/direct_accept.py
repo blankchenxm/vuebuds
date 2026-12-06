@@ -46,7 +46,8 @@ from direct_test import Link, close_all, connect_all, event, wall, dist
 HERE = pathlib.Path(__file__).resolve().parent
 JPEG85 = protocol.set_format_command(protocol.FORMAT_JPEG, 85)
 RAW = protocol.set_format_command(protocol.FORMAT_RAW, 0)
-RING3_FORMAT = [JPEG85]  # ring3 --format (hub #151)
+STORE_FORMAT = [RAW]  # what the ring stores (--format; raw by default, Xiaomeng 12-05, hub #163)
+FETCH_RAW = [False]  # --fetch-raw: 0xBD 0, fetched raw frames as stored
 
 
 async def offset(link: Link, n: int = 20, gap: float = 0.02):
@@ -108,7 +109,7 @@ async def run_time(names, seconds, state, ring_ms, fetch, out, gap):
     rows = []
     try:
         for l in links:
-            await l.write(JPEG85)
+            await l.write(STORE_FORMAT[0])
         if ring_ms:
             for l in links:
                 await l.request(protocol.ring_local_command(ring_ms, 0), protocol.R_STATUS)
@@ -180,7 +181,7 @@ async def run_time(names, seconds, state, ring_ms, fetch, out, gap):
 async def run_reconnect(name, cycles, period, off_min, off_max, mid_fetch, out):
     links, _ = await fresh([name])
     l = links[0]
-    await l.write(JPEG85)
+    await l.write(STORE_FORMAT[0])
     _, st = await l.request(protocol.ring_local_command(period, 0), protocol.R_STATUS)
     await asyncio.sleep(5.0)
     o0 = await offset(l)
@@ -248,6 +249,8 @@ async def run_reconnect(name, cycles, period, off_min, off_max, mid_fetch, out):
 # ---------------- ring3 ----------------
 
 STORED = re.compile(r"\[ring\] stored (\d+) t \S+ ms: \S+ (\d+) B crc ([0-9a-f]{8})")
+# fetch-time JPEG (0xBD 2, hub #163): the board checks the raw frame it read back against the stored CRC
+SENT_FROM_RAW = re.compile(r"\[ringcmd\] sent (\d+) \(\d+ B JPEG q\d+ from raw[^)]*\) in \d+ ms: raw crc (ok)")
 
 
 def fit(points):
@@ -275,9 +278,9 @@ async def run_ring3(names, period, seconds, pairs, checks, out, use_rtt):
     windows = []
     try:
         for l in links:
-            await l.write(RING3_FORMAT[0])
-            if RING3_FORMAT[0] == RAW:
-                await l.write(protocol.fetch_format_command(protocol.FORMAT_RAW))  # CRC check needs the stored bytes
+            await l.write(STORE_FORMAT[0])
+            if FETCH_RAW[0]:
+                await l.write(protocol.fetch_format_command(protocol.FORMAT_RAW))
         offs = {}
         for l in links:
             offs[l.name] = [await offset(l)]
@@ -366,7 +369,9 @@ async def run_ring3(names, period, seconds, pairs, checks, out, use_rtt):
         for l in links:
             rows = []
             lo, hi = in_ring[l.name]
-            ks = [k for k in range(int(seconds * 1000 / period) + 1)
+            # grid points still in the ring (a raw ring keeps only ~25 frames, possibly all after the run)
+            k_hi = max(0, int((hi - t0s[l.name]) / (period * 1000)))
+            ks = [k for k in range(k_hi + 1)
                   if lo + period * 1000 <= t0s[l.name] + k * period * 1000 <= hi - period * 1000]
             for k in sorted(random.sample(ks, min(checks, len(ks)))):
                 t_board = t0s[l.name] + k * period * 1000 + random.randint(-period * 300, period * 300)
@@ -375,6 +380,7 @@ async def run_ring3(names, period, seconds, pairs, checks, out, use_rtt):
                     rows.append({"k": k, "seq": rf["seq"], "error_ms": round((rf["capture_us"] - t_board) / 1000, 1),
                                  "grid_error_ms": round((rf["capture_us"] - (t0s[l.name] + k * period * 1000)) / 1000, 1),
                                  "crc": zlib.crc32(frame.data) & 0xFFFFFFFF, "bytes": len(frame.data),
+                                 "fetch_encoded": bool(frame.header_flags & protocol.HEADER_FETCH_ENCODED),
                                  "decoded": len(frame.pixels) == frame.width * frame.height})
                 else:
                     rows.append({"k": k, "missing": reason})
@@ -387,10 +393,14 @@ async def run_ring3(names, period, seconds, pairs, checks, out, use_rtt):
     if use_rtt:
         for n in names:
             f = out / f"rtt_{n}.log"
-            stored = {int(m[1]): int(m[3], 16) for m in STORED.finditer(f.read_text(errors="replace"))} if f.exists() else {}
+            text = f.read_text(errors="replace") if f.exists() else ""
+            stored = {int(m[1]): int(m[3], 16) for m in STORED.finditer(text)}
+            raw_ok = {int(m[1]) for m in SENT_FROM_RAW.finditer(text)}
             rows = res["checked"].get(n, [])
             for r in rows:
-                if "crc" in r:
+                if "crc" in r and r.get("fetch_encoded"):
+                    r["crc_ok"] = True if r["seq"] in raw_ok else None  # checked on the board (a bad one is not sent)
+                elif "crc" in r:
                     r["crc_ok"] = stored.get(r["seq"]) == r["crc"] if r["seq"] in stored else None
             res.setdefault("crc", {})[n] = {"match": sum(1 for r in rows if r.get("crc_ok") is True),
                                             "mismatch": sum(1 for r in rows if r.get("crc_ok") is False),
@@ -431,7 +441,9 @@ def main():
     p.add_argument("--pairs", type=int, default=10)
     p.add_argument("--check", type=int, default=30)
     p.add_argument("--rtt", action="store_true", help="read the boards' RTT over J-Link (CRC check)")
-    p.add_argument("--format", choices=["jpeg85", "raw"], default="jpeg85", help="what the ring stores (0xB3)")
+    p.add_argument("--format", choices=["jpeg85", "raw"], default="raw", help="what the ring stores (0xB3); raw frames "
+                   "are fetched as JPEG q85 (firmware default 0xBD 2 85) unless --fetch-raw")
+    p.add_argument("--fetch-raw", action="store_true", help="0xBD 0: fetch raw frames as stored (300 KB, slow)")
     p.add_argument("--label", default="ring3")
     a = ap.parse_args()
 
@@ -447,7 +459,8 @@ def main():
         result["reconnect"], ws = asyncio.run(run_reconnect(a.board, a.cycles, a.period, a.off_min, a.off_max,
                                                             set(a.mid_fetch), out))
     else:
-        RING3_FORMAT[0] = RAW if a.format == "raw" else JPEG85
+        STORE_FORMAT[0] = RAW if a.format == "raw" else JPEG85
+        FETCH_RAW[0] = a.fetch_raw
         result["ring3"], ws = asyncio.run(run_ring3(a.board, a.period, a.seconds, a.pairs, a.check, out, a.rtt))
     result["windows"] += ws
     (out / "result.json").write_text(json.dumps(result, indent=1, default=str), "utf-8")
