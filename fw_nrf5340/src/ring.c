@@ -11,6 +11,14 @@
 #include "psram.h"
 #include "timers.h"
 #include "ring.h"
+#include "ratetrace.h"
+#ifdef RATE_FAST_CRC
+// hub #160 (test only): the same CRC-32, slice-by-8 (crc32_fast.c) instead of Zephyr's nibble table
+uint32_t crc32Fast(uint32_t crc, const uint8_t *p, size_t n);
+#define RAW_CRC(crc, p, n) crc32Fast(crc, p, n)
+#else
+#define RAW_CRC(crc, p, n) crc32_ieee_update(crc, p, n)
+#endif
 
 #define VERIFY_CHUNK 1024u
 
@@ -181,12 +189,15 @@ bool ringAppend(const camera_frame_t *frame, uint32_t seq, uint64_t capture_us, 
   uint32_t crc = 0;
   bool ok = true;
   if (frame->stride == frame->width) {
-    crc = crc32_ieee_update(crc, frame->pixels, len);
+    RT("crc");
+    crc = RAW_CRC(crc, frame->pixels, len);
+    RT("write");
     ok = storeWrite(addr, frame->pixels, len);
+    RT("written");
   } else {
     for (uint16_t y = 0; y < frame->height && ok; y++) {
       const uint8_t *row = frame->pixels + (uint32_t)y * frame->stride;
-      crc = crc32_ieee_update(crc, row, frame->width);
+      crc = RAW_CRC(crc, row, frame->width);
       ok = storeWrite(addr + (uint32_t)y * frame->width, row, frame->width);
     }
   }
