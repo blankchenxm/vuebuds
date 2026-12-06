@@ -74,6 +74,7 @@
     引脚和开发板相同(`kicad-agent-flow/boards/balsamic3/board.yaml`);开机先把 PMIC SBB2(相机 AVDD)从 3.3 V 调到 2.8 V(`src/pmic.c`,沿用 `fw_v3_test`),
     再探测相机,没接就打 `[camera] no camera`;没相机时 `0xB8 1/2` 立刻停、`R_STATUS` 状态 0。**开发板的编译结果不含 V3 代码**。
     外接 J-Link 用 1 MHz(`host/protocol.py` 的 `swd_khz`)。上板步骤:`host/v3_bringup.py b0 … b4`。
+    hub #163(INTERFACES C2,Xiaomeng 12-05):**`0xBD` 取图格式,开机默认 `2 85`**:环里的原图 `0xBA` 取时压成 JPEG(帧头标志 0x20,读回 CRC 不对回 `R_NONE` 6),`0xBD 0` 取原图;**`0xB6 2 <最长积分> <防闪烁步长>`** 运行时改自动曝光上限,拍完一张进 S2 前写。要原图的脚本先发 `0xBD 0`。
     hub #151(Xiaomeng 12-05):V3 上环里的 JPEG 先攒在片内 RAM(借 PNG 编码器状态区,约 61 KB,`codecPngStateTake` 保护)再一次写进 PSRAM,放不下退回边压边写;`JPEG_STREAM_WRITE` 编回原做法。
     hub #142(Xiaomeng 12-05):V3 上 QSPI 空闲 5 ms 后关掉、HFCLK192M 停并把分频改回 /4;**TIMER1(数行)只在 MCLK 开着时跑**(原来 `capture_init` 后一直跑)。
     hub #92(Xiaomeng 11-22):**V3 上 PSRAM 默认四线 48 MHz、64 B 一段**(开发板仍单线 48 MHz / 32 B);PMIC LDO(+1V8)1.85 → 1.8 V;

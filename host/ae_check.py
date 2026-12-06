@@ -69,6 +69,8 @@ def main():
         time.sleep(1.0)
         ss.sync()
         ss.send(P.set_format_command(P.FORMAT_JPEG, args.quality) if args.quality else P.set_format_command(P.FORMAT_RAW))
+        if not args.quality:
+            ss.send(P.fetch_format_command(P.FORMAT_RAW))  # fetch raw frames as stored (boot default: JPEG, hub #163)
         time.sleep(0.2)
         ss.ask(P.ring_command(args.period_ms), (P.R_STATUS,))
         time.sleep(args.seconds)

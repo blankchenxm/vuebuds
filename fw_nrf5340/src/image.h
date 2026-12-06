@@ -7,6 +7,8 @@
  *                                            raw, PNG, JPEG q95 / 90 / 85 / 75 / 60
  *   B6 00                                    automatic exposure
  *   B6 01 <integration u16> <again u8> <dgain u16>   fixed exposure (HM0360), register values
+ *   B6 02 <max integration u16> <flicker step u16>   auto exposure with this ceiling, lines; 0 0 = the
+ *                                            table's defaults (INTERFACES C2, hub #163); B6 00 resets it
  */
 #ifndef IMAGE_H_
 #define IMAGE_H_
@@ -40,9 +42,10 @@ uint8_t *imageRam(uint32_t *bytes);
 #if defined(BOARD_V3) && !defined(JPEG_STREAM_WRITE)
 #define JPEG_BATCH
 #endif
-#ifdef JPEG_BATCH
-uint8_t *imageJpegBatchBuf(uint32_t *bytes);  // the PNG state + the spare RAM after the workspace
-#endif
+uint8_t *imageJpegBatchBuf(uint32_t *bytes);  // the PNG state + the spare RAM after the workspace (hold the PNG state)
+/* The PSRAM encoder output area (512 KB), shared with ringcmd.c's fetch-time JPEG (hub #163); false: busy / no PSRAM. */
+bool imageOutTake(uint32_t *base, uint32_t *bytes);
+void imageOutGive(void);
 void imageCommand(const ble_command_t *cmd);
 
 #endif

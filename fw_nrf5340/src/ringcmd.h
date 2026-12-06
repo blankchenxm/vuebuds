@@ -20,6 +20,9 @@
  *                                -> (R_FRAME + frame) x k, R_DONE k / R_NONE
  *   BA 03 <frame number u32>     by frame number                        -> R_FRAME + frame / R_NONE
  *   BB <token u32>               what time is it on the board                        -> R_TIME
+ *   BD <format u8> [<quality u8>] fetch format (INTERFACES C2, hub #163; no reply): 0 = as stored,
+ *                                2 <1-100> = raw ring frames go out as JPEG of this quality (header
+ *                                format 2, flags + 0x20, R_FRAME length = the JPEG's). Boot default 2 85
  *   BC                           reboot (no reply)
  *
  * Replies: one notification each on the data characteristic, [seq, 0x04, type, ...] (ble.h),
@@ -34,7 +37,8 @@
  *                frame_id = number low 16 bits, capture_us = time low 32 bits, flags + 0x08)
  *   03 R_NONE    reason u8 . oldest time u64 . newest time u64; reasons: 0 overwritten (before the
  *                oldest), 1 not taken yet (after the newest), 2 ring empty, 3 busy (previous fetch
- *                still going out), 4 bad arguments, 5 not synced
+ *                still going out), 4 bad arguments, 5 not synced, 6 the raw frame read back for a
+ *                fetch-time JPEG failed its CRC (not sent)
  *   04 R_DONE    count u8
  *   05 R_TIME    token u32 . write arrived u64 (taken in controlWrite, BT RX thread) . reply handed
  *                to the stack u64 . clock u8 (0 board, 1 bridge) . clock generation u8; sent first:
@@ -57,6 +61,8 @@
 #define RINGCMD_FETCH  0xBA
 #define RINGCMD_TIME   0xBB  // handled in ble.c / ringcmd.c, never queued
 #define RINGCMD_REBOOT 0xBC  // main.c
+#define RINGCMD_FETCH_FORMAT 0xBD  // fetch format (INTERFACES C2, hub #163)
+#define RINGCMD_FETCH_QUALITY_DEFAULT 85
 
 #define R_STATUS 0x01
 #define R_FRAME  0x02
@@ -70,6 +76,7 @@
 #define R_NONE_BUSY        3
 #define R_NONE_BAD_ARGS    4
 #define R_NONE_NOT_SYNCED  5
+#define R_NONE_BAD_READ    6  // the raw frame read back for a fetch-time JPEG failed its CRC (hub #163)
 
 #define RINGCMD_RANGE_MAX 32
 

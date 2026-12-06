@@ -140,6 +140,7 @@ CMD_STATUS = 0xB9  # M2: -> R_STATUS
 CMD_FETCH = 0xBA   # M2: 0 nearest / 1 at or before <t u64>, 2 range <t1> <t2> <n u8>, 3 frame number <u32>
 CMD_TIME = 0xBB    # <token u32> -> R_TIME (INTERFACES C2 / D2, hub #124)
 CMD_REBOOT = 0xBC  # reboot the board (a disconnect no longer does, hub #124); no reply
+CMD_FETCH_FORMAT = 0xBD  # <format> [<quality>]: how 0xBA sends raw ring frames (INTERFACES C2, hub #163); no reply
 FORMAT_RAW, FORMAT_PNG, FORMAT_JPEG = 0, 1, 2
 FORMAT_NAMES = {FORMAT_RAW: "raw", FORMAT_PNG: "png", FORMAT_JPEG: "jpeg"}
 
@@ -196,6 +197,19 @@ def fetch_seq_command(seq: int) -> bytes:
     return bytes([CMD_FETCH, 3]) + struct.pack("<I", seq)
 
 
+def fetch_format_command(fmt: int, quality: int = 85) -> bytes:
+    """0xBD: FORMAT_RAW = fetch frames as stored; FORMAT_JPEG = raw ring frames go out as JPEG of this quality
+    (the boot default is JPEG 85: send FORMAT_RAW before fetching raw frames to analyse them)."""
+    if fmt == FORMAT_RAW:
+        return bytes([CMD_FETCH_FORMAT, FORMAT_RAW])
+    return bytes([CMD_FETCH_FORMAT, FORMAT_JPEG, quality])
+
+
+def set_ae_limit_command(max_integration: int = 0, flicker_step: int = 0) -> bytes:
+    """0xB6 2: automatic exposure with this ceiling, in lines (VGA line 768 us); 0 0 = the defaults (INTERFACES C2)."""
+    return bytes([CMD_SET_EXPOSURE, 2]) + struct.pack("<HH", max_integration, flicker_step)
+
+
 def set_exposure_command(integration: Optional[int] = None, analog_gain: int = 0, digital_gain: int = 0) -> bytes:
     """None: automatic exposure; else fixed register values (HM0360)."""
     if integration is None:
@@ -209,7 +223,7 @@ R_STATUS, R_FRAME, R_NONE, R_DONE, R_TIME = 1, 2, 3, 4, 5
 RING_STATES = {0: "stopped", 1: "timed", 2: "ring (bridge clock)", 3: "ring (board clock)"}
 CLOCKS = {0: "board", 1: "bridge"}  # R_TIME clock byte
 R_NONE_REASONS = {0: "overwritten", 1: "not taken yet", 2: "ring empty", 3: "busy", 4: "bad arguments",
-                  5: "not synced"}
+                  5: "not synced", 6: "raw frame read back bad (fetch-time JPEG)"}
 STATUS_FIELDS = ("state", "period", "format", "quality", "frames", "oldest_seq", "oldest_us", "newest_seq",
                  "newest_us", "now_us", "used_kb", "total_kb", "skipped", "overwritten", "psram", "synced")
 STATUS = struct.Struct("<BHBBHIQIQQHHHIBB")  # 51 bytes; firmware from hub #92 on adds one byte:
@@ -226,6 +240,7 @@ HEADER_MANUAL_EXPOSURE = 0x02
 HEADER_SKIPPED = 0x04  # 0xB8: at least one period skipped before this picture
 HEADER_FROM_RING = 0x08  # M2: sent out of the ring buffer (after R_FRAME)
 HEADER_TIMED = 0x10    # 0xB8: taken by the timed capture, not a 0xB2 request
+HEADER_FETCH_ENCODED = 0x20  # 0xBD: a raw ring frame encoded as JPEG when fetched (hub #163)
 # Placeholder canvas size before the first frame header arrives.
 DEFAULT_SIZE = (320, 240)
 

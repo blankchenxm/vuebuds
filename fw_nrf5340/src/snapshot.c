@@ -191,6 +191,7 @@ void snapshotFrameDone(void)
   // Capture ends ~13 ms (VGA ~28 ms) before the frame boundary, where DPPI pulls XSLEEP low.
   if (ok) {
     imagePrepare(&frame);  // exposure over I2C: before S2, which turns I2C off (~3 ms of the 13)
+    cameraApplyAeLimit();  // 0xB6 2: a changed ceiling, while the sensor is still awake (hub #163)
     if (sleep) {
       cameraSleepOnFrameBoundary();
     }

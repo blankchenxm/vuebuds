@@ -162,11 +162,43 @@ static bool sendRaw(const camera_frame_t *frame)
   return bleSendImage(&m_header, readRaw, (void *)frame);
 }
 
+/*
+ * The encoder output area in the PSRAM (RING_BYTES .. the end, 512 KB) is shared with the ring sender's
+ * fetch-time JPEG (hub #163, ringcmd.c): whoever uses it holds imageOutLock. The main thread waits for
+ * it; the sender only tries (it holds the JPEG encoder meanwhile, so it must not wait).
+ */
+K_MUTEX_DEFINE(imageOutLock);
+
+bool imageOutTake(uint32_t *base, uint32_t *bytes)
+{
+  if (!imageCodecReady() || m_sink.ram != NULL || k_mutex_lock(&imageOutLock, K_NO_WAIT) != 0) {
+    return false;  // no PSRAM, or a picture is being encoded / sent
+  }
+  *base = m_sink.base;
+  *bytes = m_sink.cap;
+  return true;
+}
+
+void imageOutGive(void)
+{
+  k_mutex_unlock(&imageOutLock);
+}
+
+static bool sendEncoded(const camera_frame_t *frame, uint8_t format, uint8_t quality);
+
 static bool sendFormat(const camera_frame_t *frame, uint8_t format, uint8_t quality)
 {
   if (format == BLE_FORMAT_RAW) {
     return sendRaw(frame);
   }
+  k_mutex_lock(&imageOutLock, K_FOREVER);
+  bool ok = sendEncoded(frame, format, quality);
+  k_mutex_unlock(&imageOutLock);
+  return ok;
+}
+
+static bool sendEncoded(const camera_frame_t *frame, uint8_t format, uint8_t quality)
+{
   uint32_t us;
   int32_t n = encode(frame, format, quality, &us);
   if (n <= 0) {
@@ -223,7 +255,6 @@ void imagePrepare(const camera_frame_t *frame)
   }
 }
 
-#ifdef JPEG_BATCH
 /*
  * hub #151: room for one whole JPEG before it goes to the PSRAM in one write: the PNG
  * encoder's state (not used while JPEG frames go into the ring) plus the RAM after the workspace
@@ -241,7 +272,6 @@ uint8_t *imageJpegBatchBuf(uint32_t *bytes)
   *bytes = (uint32_t)((m_ram + m_ram_bytes) - p);
   return p;
 }
-#endif
 
 uint8_t *imageRam(uint32_t *bytes)
 {
@@ -323,6 +353,11 @@ void imageCommand(const ble_command_t *cmd)
     case IMAGE_CMD_SET_EXPOSURE:
       if (cmd->len >= 2 && d[1] == 0) {
         cameraSetExposure(NULL);
+        cameraSetAeLimit(0, 0);  // 0xB6 0: auto exposure with the default ceiling (hub #163)
+      } else if (cmd->len >= 6 && d[1] == 2) {
+        // 0xB6 2 <max integration u16> <flicker step u16>: auto exposure with this ceiling (INTERFACES C2)
+        cameraSetExposure(NULL);
+        cameraSetAeLimit(d[2] | (d[3] << 8), d[4] | (d[5] << 8));
       } else if (cmd->len >= 7 && d[1] == 1) {
         camera_exposure_t e = {
           .integration = d[2] | (d[3] << 8),
