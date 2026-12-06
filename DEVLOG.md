@@ -3,6 +3,34 @@
 每个阶段(每个合并进 `main` 的 PR)在这里追加一条,**最新的在最上面**。格式见 `CLAUDE.md` 的"开发日志"一节。
 设计和 TODO 见 Obsidian 笔记 `Vuebuds Hm0360迁移对比.md`。
 
+## 2026-12-05 · 环里的 JPEG 先在片内 RAM 攒满，再一次写进 PSRAM（PR #75，hub #151）
+
+- **阶段**：省电（hub #151，功耗优化的最后一项；Xiaomeng 12-05："可以的，进正式固件"）
+- **改了什么**：
+  - `src/ring.c`：`ringAppendJpeg()` 压出来的数据先 `memcpy` 进片内 RAM 的缓冲区、顺手算 CRC。压完以后腾出位置，一次 `storeWrite()` 写进 PSRAM。
+    - 放不下时（缓冲区 61,776 B，V3 VGA），把已经攒的先写出去，剩下的回到边压边写（原来的做法），计入 `ringJpegBatchFallbacks`。
+    - J-Link 能读的计数：`ringJpegWrites`、`ringJpegBatchFallbacks`、`ringJpegBatchBusy`、`ringJpegMaxLen`、`ringJpegBatchCap`。
+  - `src/image.c` / `image.h`：`imageJpegBatchBuf()` 给出缓冲区 = PNG 编码器的状态区 + 工作区后面剩下的 RAM（环在 PSRAM 时没人用）。
+    - `JPEG_BATCH` 只在 V3 上默认开；编译时加 `JPEG_STREAM_WRITE` 回到原来的做法。
+  - `src/codec.c` / `codec.h` / `codec_png.c`：PNG 状态区要先"拿到"才能用（`codecPngStateTake()`，原子操作）。
+    - PNG 编码拿不到时返回错误，这张图按原来的逻辑改发原图。
+    - 环存 JPEG 拿不到时回到边压边写，计入 `ringJpegBatchBusy`。
+- **和 VueBuds 原来行为的差别**：
+  - 只在 V3 上。环存 JPEG 时 PSRAM 每张写 1 次，原来约 22 次；环里存的内容和 CRC 不变。
+  - **借用 PNG 编码器的状态区**：PNG 直接发图（`0xB3 1` + `0xB2`）和环存 JPEG 如果同时进行，会争这块内存。
+    - 现在两者都在主线程里、不会同时进行，上面的"先拿到才能用"只是保护。
+    - 万一同时发生：PNG 那张改发原图，或者环那张回到边压边写，不会写坏。
+- **为什么**：hub #151 的测量（左板，3.7 V，两块板连着，VGA 每秒 1 张 JPEG q85，每遍 5 分钟，A → B → C → A）：
+  - 边压边写：每张 QSPI 唤醒 22 次，3.575 / 3.576 mA；
+  - 攒满一次写：每张 1 次，**3.264 mA（省 0.311 mA，8.7 %）**；
+  - 存原图：2.731 mA。
+- **验证**（本 PR 的镜像，12-05，左板）：
+  - `direct_accept.py ring3`，VGA 每秒 1 张，120 s：左右各 121 帧，skipped 0；各取 5 帧能解码，CRC 5/5；取 10 对中位 2.43 s。JPEG 33.4–33.7 KB。
+  - PNG 直接发图（`0xB3 1` + `0xB2`）2 张都能解码（640 × 480）。
+  - 之后环存 JPEG 40 s，39 张：`ringJpegWrites` = 39（每张 1 次），放不下 0 次，被 PNG 占着 0 次。最新一帧取回能解码。
+  - 编译：V3L、V3R、开发板 VGA、V3L + `JPEG_STREAM_WRITE` 都通过。
+- **遗留 / 下一步**：取原图时压成 JPEG 要改接口，hub 在起草 INTERFACES。
+
 ## 2026-12-05 · 空闲省电两项进 main：QSPI 空闲时 192 MHz 时钟分频改回 /4、数行定时器只在相机醒着时跑（PR #74，hub #142）
 
 - **阶段**：省电（hub #142 的结论，Xiaomeng 12-05 定："像时钟、分频、定时器都进正式固件"）

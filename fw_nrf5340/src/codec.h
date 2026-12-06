@@ -7,6 +7,7 @@
 #ifndef CODEC_H_
 #define CODEC_H_
 
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -25,6 +26,15 @@ int32_t codecJpeg(const uint8_t *pixels, int stride, int width, int height, int 
 /* Same, pixels from rows(ctx, y, band): 8 rows y..y+7 into band (width x 8, stride width). */
 int32_t codecJpegBands(int width, int height, int quality, codec_io_t *io, int (*rows)(void *ctx, int y, uint8_t *band),
                        void *ctx, uint8_t *band);
+/*
+ * The PNG state doubles as the ring's JPEG buffer (hub #151): whoever uses it takes it first.
+ * codecPng() takes it itself and fails (the frame goes out raw) while the ring holds it.
+ */
+#define CODEC_PNG_STATE_PNG  1
+#define CODEC_PNG_STATE_RING 2
+bool codecPngStateTake(int who);  // false: someone else holds it
+void codecPngStateGive(void);
+
 /* level 0..9 (zlib) */
 int32_t codecPng(const uint8_t *pixels, int stride, int width, int height, int level, codec_io_t *io);
 
