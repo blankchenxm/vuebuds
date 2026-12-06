@@ -1,8 +1,8 @@
 #include <string.h>
 
 #include <zephyr/kernel.h>
-#include <zephyr/sys/crc.h>
 
+#include "crc32_fast.h"
 #include "nrf_log.h"
 
 #include "ble.h"
@@ -181,12 +181,12 @@ bool ringAppend(const camera_frame_t *frame, uint32_t seq, uint64_t capture_us, 
   uint32_t crc = 0;
   bool ok = true;
   if (frame->stride == frame->width) {
-    crc = crc32_ieee_update(crc, frame->pixels, len);
+    crc = crc32Fast(crc, frame->pixels, len);
     ok = storeWrite(addr, frame->pixels, len);
   } else {
     for (uint16_t y = 0; y < frame->height && ok; y++) {
       const uint8_t *row = frame->pixels + (uint32_t)y * frame->stride;
-      crc = crc32_ieee_update(crc, row, frame->width);
+      crc = crc32Fast(crc, row, frame->width);
       ok = storeWrite(addr + (uint32_t)y * frame->width, row, frame->width);
     }
   }
@@ -213,7 +213,7 @@ bool ringVerify(const ring_entry_t *e, uint32_t *read_us)
   for (uint32_t off = 0; off < e->len && ok; off += VERIFY_CHUNK) {
     uint32_t n = MIN(VERIFY_CHUNK, e->len - off);
     ok = storeRead(e->addr + off, m_chunk, n);
-    crc = crc32_ieee_update(crc, m_chunk, n);
+    crc = crc32Fast(crc, m_chunk, n);
   }
   *read_us = systemTimeGetUs() - t0;
   return ok && crc == e->crc;
@@ -347,7 +347,7 @@ static int32_t sinkWrite(codec_io_t *io, const uint8_t *data, int32_t len)
   if (s->buf) {
     if (s->pos + len <= s->bcap) {
       memcpy(s->buf + s->pos, data, len);
-      s->crc = crc32_ieee_update(s->crc, data, len);
+      s->crc = crc32Fast(s->crc, data, len);
       s->pos += len;
       return len;
     }
@@ -368,7 +368,7 @@ static int32_t sinkWrite(codec_io_t *io, const uint8_t *data, int32_t len)
     return 0;
   }
   ringJpegWrites++;
-  s->crc = crc32_ieee_update(s->crc, data, len);
+  s->crc = crc32Fast(s->crc, data, len);
   s->pos += len;
   return len;
 }
@@ -377,7 +377,7 @@ static int32_t sinkWrite(codec_io_t *io, const uint8_t *data, int32_t len)
 static int32_t countWrite(codec_io_t *io, const uint8_t *data, int32_t len)
 {
   ring_sink_t *s = io->ctx;
-  s->crc = crc32_ieee_update(s->crc, data, len);
+  s->crc = crc32Fast(s->crc, data, len);
   s->pos += len;
   return len;
 }
