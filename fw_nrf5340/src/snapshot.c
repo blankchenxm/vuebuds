@@ -201,6 +201,9 @@ void snapshotFrameDone(void)
     imagePrepare(&frame);  // exposure over I2C: before S2, which turns I2C off (~3 ms of the 13)
     cameraApplyAeLimit();  // 0xB6 2: a changed ceiling, while the sensor is still awake (hub #163)
     RT("prepared");
+#ifdef RATE_LINE_LENGTH
+    cameraLogLineLength();
+#endif
     if (sleep) {
       cameraSleepOnFrameBoundary();
     }

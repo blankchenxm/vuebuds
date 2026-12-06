@@ -56,6 +56,9 @@ bool cameraExposureManual(void);
 /* 0xB6 2 (INTERFACES C2, hub #163): auto exposure ceiling in lines (0 0: the table's defaults). */
 void cameraSetAeLimit(uint16_t max_intg, uint16_t flicker_step);
 void cameraApplyAeLimit(void);  // while the sensor is awake: writes a changed ceiling
+#ifdef RATE_LINE_LENGTH
+void cameraLogLineLength(void);  // test option (hub #160)
+#endif
 void cameraReapplyExposure(void);  // manual and awake: write the fixed values again
 
 #endif

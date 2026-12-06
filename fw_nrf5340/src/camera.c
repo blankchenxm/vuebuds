@@ -409,6 +409,19 @@ static void aeLimitAfterInit(void)
   aeFsSet = AE_FS_DEFAULT;
 }
 
+#ifdef RATE_LINE_LENGTH
+// Test option (hub #160): what the sensor holds for the line / frame length (the frame timing shows what it uses).
+void cameraLogLineLength(void)
+{
+  static uint32_t n;
+  if (n++ % 50 == 0 && sensorAwake()) {
+    NRF_LOG_RAW_INFO("%08d [rt] line length reg %u, frame length reg %u (asked %u)\n", systemTimeGetMs(),
+                     (i2cRead16(CAMERA_I2C_ADDR, 0x0342) << 8) | i2cRead16(CAMERA_I2C_ADDR, 0x0343),
+                     (i2cRead16(CAMERA_I2C_ADDR, 0x0340) << 8) | i2cRead16(CAMERA_I2C_ADDR, 0x0341), RATE_LINE_LENGTH);
+  }
+}
+#endif
+
 bool cameraExposureManual(void)
 {
   return exposureManual;

@@ -339,8 +339,14 @@ const hm0360_regval_t hm0360_mode_vga[] = {
   HM0360_REG_WRITE(HM0360_REG_BINNING_MODE, HM0360_BINNING_OFF),
   HM0360_REG_WRITE(HM0360_REG_FRAME_LENGTH_LINES_H, 0x02),
   HM0360_REG_WRITE(HM0360_REG_FRAME_LENGTH_LINES_L, 0x04),  // 516
+#ifdef RATE_LINE_LENGTH
+  // Test option (hub #160, step 2): a shorter line (less horizontal blanking); 640 us is the data itself.
+  HM0360_REG_WRITE(HM0360_REG_LINE_LENGTH_PCK_H, (RATE_LINE_LENGTH >> 8) & 0xFF),
+  HM0360_REG_WRITE(HM0360_REG_LINE_LENGTH_PCK_L, RATE_LINE_LENGTH & 0xFF),
+#else
   HM0360_REG_WRITE(HM0360_REG_LINE_LENGTH_PCK_H, 0x03),
   HM0360_REG_WRITE(HM0360_REG_LINE_LENGTH_PCK_L, 0x00),     // 768
+#endif
 #ifdef HM0360_MAX_INTG_LINES
   // Build option (hub #134 C2, measurement images only): a lower ceiling for the auto exposure.
   HM0360_REG_WRITE(HM0360_REG_MAX_INTG_H, (HM0360_MAX_INTG_LINES >> 8) & 0xFF),
