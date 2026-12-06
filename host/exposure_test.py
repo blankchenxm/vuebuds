@@ -32,7 +32,8 @@ import direct_test as dt
 import protocol as P
 
 HERE = pathlib.Path(__file__).resolve().parent
-LEVELS = {"default": None, "43": 43, "22": 22, "11": 11}  # lines (VGA line 768 us: 33 / 17 / 8.4 ms)
+LEVELS = {"default": None, "43": 43, "22": 22, "11": 11}  # lines (12-05 firmware, VGA line 768 us: 33 / 17 / 8.4 ms;
+# from hub #184 the VGA line is 688 us: 48 / 24 / 12 lines for the same times, and "default" sends 0xB6 0 = no ceiling)
 LIGHTS = {"normal": "正常室内光（平时的灯，都开着）", "dim": "偏暗（关掉大部分灯，只留一盏远一点的，或者拉上窗帘）"}
 CARD_HINT = ("卡片：一张 A4 纸，上面三行字，字高分别约 4 cm、1.5 cm、6 mm（粗一点的黑色马克笔或打印的粗体）。"
              "拿在镜头前约 35 cm（两块板都能拍到的地方）。")

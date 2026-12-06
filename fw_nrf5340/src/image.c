@@ -353,7 +353,7 @@ void imageCommand(const ble_command_t *cmd)
     case IMAGE_CMD_SET_EXPOSURE:
       if (cmd->len >= 2 && d[1] == 0) {
         cameraSetExposure(NULL);
-        cameraSetAeLimit(0, 0);  // 0xB6 0: auto exposure with the default ceiling (hub #163)
+        cameraSetAeLimit(0, 0);  // 0xB6 0: auto exposure, no ceiling (hub #163 / #184; the boot ceiling is ~8.3 ms)
       } else if (cmd->len >= 6 && d[1] == 2) {
         // 0xB6 2 <max integration u16> <flicker step u16>: auto exposure with this ceiling (INTERFACES C2)
         cameraSetExposure(NULL);

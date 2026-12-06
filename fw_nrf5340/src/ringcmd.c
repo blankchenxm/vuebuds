@@ -360,8 +360,10 @@ typedef struct __packed {
   uint8_t camera;  // CAMERA_STATE_* (hub #92, added at the end: old hosts read the first 51 bytes)
   uint8_t generation;     // clock generation (hub #124, INTERFACES C2: byte 53)
   uint16_t grid_changes;  // new ring grids while it ran, since its start (hub #124: placed by fw-mac)
+  uint16_t ae_ceiling;    // auto exposure ceiling set, lines; 0 = fixed exposure / no camera (hub #184)
+  uint16_t line_us;       // one line in us (VGA 688, QVGA / QQVGA 376); 0 = no camera (hub #184)
 } status_t;
-BUILD_ASSERT(sizeof(status_t) == 55, "R_STATUS content is 55 bytes (INTERFACES C2 + grid changes)");
+BUILD_ASSERT(sizeof(status_t) == 59, "R_STATUS content is 59 bytes (INTERFACES C2)");
 
 typedef struct __packed {
   uint32_t token;
@@ -427,11 +429,13 @@ static void sendStatus(void)
   s.generation = timesyncGeneration();
   uint32_t grids = snapshotGridChanges();
   s.grid_changes = grids > UINT16_MAX ? UINT16_MAX : (uint16_t)grids;
+  s.ae_ceiling = cameraAeCeilingLines();
+  s.line_us = cameraLineUs();
   bleSendReply(R_STATUS, &s, sizeof(s));
   NRF_LOG_RAW_INFO("%08d [ringcmd] R_STATUS: state %u, period %u, %u frames (%u..%u), %u/%u KB, skipped %u, "
-                   "overwritten %u, psram %u, synced %u, camera %u, clock %u gen %u, grids %u\n", systemTimeGetMs(), s.state,
-                   s.period, s.frames, s.oldest_seq, s.newest_seq, s.used_kb, s.total_kb, s.skipped, s.overwritten, s.psram,
-                   s.synced, s.camera, clock, s.generation, s.grid_changes);
+                   "overwritten %u, psram %u, synced %u, camera %u, clock %u gen %u, grids %u, AE ceiling %u lines of %u us\n",
+                   systemTimeGetMs(), s.state, s.period, s.frames, s.oldest_seq, s.newest_seq, s.used_kb, s.total_kb, s.skipped,
+                   s.overwritten, s.psram, s.synced, s.camera, clock, s.generation, s.grid_changes, s.ae_ceiling, s.line_us);
 }
 
 static void sendNone(uint8_t reason)
