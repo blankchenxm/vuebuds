@@ -532,8 +532,9 @@ void capture_arm_slot(uint32_t slot, uint8_t skip_frames)
   m_stats.ok = false;
   m_stats.overflow = false;
   memset(m_stats.segment_bytes, 0, sizeof(m_stats.segment_bytes));
-  // Zero the slot so lines DMA never wrote (line 0, or a short frame) are black, not stale.
-  memset(m_slot, 0, (uint32_t)m_info.transport_width * m_info.transport_height);
+  // Zero only the lines DMA never writes (HM01B0: line 0; HM0360: none). The whole slot used to be
+  // zeroed (~33 ms for VGA, hub #160); a short frame is dropped anyway by the byte count check.
+  memset(m_slot, 0, (uint32_t)m_info.transport_width * m_info.first_line);
 
   m_seg = 0;
   m_next_boundary = (m_seg_count > 1) ? m_info.first_line + m_seg_rows : COUNTER_NEVER;

@@ -3,8 +3,8 @@
 
 #include <zephyr/kernel.h>
 #include <zephyr/sys/byteorder.h>
-#include <zephyr/sys/crc.h>
 
+#include "crc32_fast.h"
 #include "nrf_log.h"
 
 #include "ble.h"
@@ -474,7 +474,7 @@ static size_t readEntry(void *ctx, uint32_t offset, uint8_t *dst, size_t n)
   if (!ringRead(&c->e, offset, dst, n)) {
     return 0;
   }
-  c->crc = crc32_ieee_update(c->crc, dst, n);
+  c->crc = crc32Fast(c->crc, dst, n);
   return n;
 }
 
@@ -562,7 +562,7 @@ static int fetchRows(void *ctx, int y, uint8_t *band)
     f->read_failed = true;
     return -1;
   }
-  f->crc = crc32_ieee_update(f->crc, band, n);
+  f->crc = crc32Fast(f->crc, band, n);
   return 0;
 }
 
