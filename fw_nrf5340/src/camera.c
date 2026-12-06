@@ -42,7 +42,11 @@
 // has no FVLD low gap at its end at all (measured 10-07: 30 of 30 gain changes, 0 of 28
 // unchanged frames), so that wait was always spent in full. 16 ms is just past the 13.5 ms
 // boundary; XSLEEP low then does not delay the next wake (user choice B, 10-07).
-#ifdef CAM_MODE_VGA  // from CMakeLists (CAMERA_MODE is an enum value, invisible to #if)
+#if defined(CAM_MODE_VGA) && defined(RATE_SLEEP_AFTER_FRAME_MS)
+// hub #160 (test only): another after-frame sleep timeout
+#define CAMERA_SLEEP_AFTER_FRAME_TIMEOUT_MS RATE_SLEEP_AFTER_FRAME_MS
+#define CAMERA_SLEEP_ANYTIME_TIMEOUT_MS 850
+#elif defined(CAM_MODE_VGA)  // from CMakeLists (CAMERA_MODE is an enum value, invisible to #if)
 #define CAMERA_SLEEP_AFTER_FRAME_TIMEOUT_MS 30
 #define CAMERA_SLEEP_ANYTIME_TIMEOUT_MS 850
 #else

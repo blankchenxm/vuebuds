@@ -533,7 +533,9 @@ void capture_arm_slot(uint32_t slot, uint8_t skip_frames)
   m_stats.overflow = false;
   memset(m_stats.segment_bytes, 0, sizeof(m_stats.segment_bytes));
   // Zero the slot so lines DMA never wrote (line 0, or a short frame) are black, not stale.
+#ifndef RATE_NO_SLOT_CLEAR  // hub #160 (test only): a short frame is dropped anyway (byte count check)
   memset(m_slot, 0, (uint32_t)m_info.transport_width * m_info.transport_height);
+#endif
 
   m_seg = 0;
   m_next_boundary = (m_seg_count > 1) ? m_info.first_line + m_seg_rows : COUNTER_NEVER;
