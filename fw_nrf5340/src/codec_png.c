@@ -35,7 +35,7 @@ static int32_t pngSeek(PNGFILE *file, int32_t position)
   return io->seek(io, position);
 }
 
-int32_t codecPng(const uint8_t *pixels, int stride, int width, int height, int level, codec_io_t *io)
+static int32_t encodePng(const uint8_t *pixels, int stride, int width, int height, int level, codec_io_t *io)
 {
   PNGENCIMAGE *png = codecPngState;
   if (png == NULL || level < 0 || level > 9 || width > PNG_MAX_BUFFERED_PIXELS) {
@@ -59,4 +59,14 @@ int32_t codecPng(const uint8_t *pixels, int stride, int width, int height, int l
     }
   }
   return png->iDataSize > 0 ? png->iDataSize : -100;
+}
+
+int32_t codecPng(const uint8_t *pixels, int stride, int width, int height, int level, codec_io_t *io)
+{
+  if (!codecPngStateTake(CODEC_PNG_STATE_PNG)) {
+    return -PNG_MEM_ERROR;  // the ring's JPEG buffer is in the state right now (hub #151)
+  }
+  int32_t n = encodePng(pixels, stride, width, height, level, io);
+  codecPngStateGive();
+  return n;
 }

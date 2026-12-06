@@ -33,6 +33,16 @@ void imageFormat(uint8_t *format, uint8_t *quality);  // the 0xB3 setting
 bool imageCodecReady(void);  // encoders' workspace set up (first call)
 /* Frame pool RAM past slot 0 and the encoders' workspace (the ring's store without a PSRAM). */
 uint8_t *imageRam(uint32_t *bytes);
+/*
+ * hub #151: a ring JPEG collects in RAM and goes to the PSRAM in one write (one QSPI wake instead of
+ * ~22). V3 only (the DK keeps its QSPI on); JPEG_STREAM_WRITE builds the old way (written as encoded).
+ */
+#if defined(BOARD_V3) && !defined(JPEG_STREAM_WRITE)
+#define JPEG_BATCH
+#endif
+#ifdef JPEG_BATCH
+uint8_t *imageJpegBatchBuf(uint32_t *bytes);  // the PNG state + the spare RAM after the workspace
+#endif
 void imageCommand(const ble_command_t *cmd);
 
 #endif
