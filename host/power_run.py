@@ -101,7 +101,9 @@ def main():
                     help="idle: connected, ring stopped; ring: 0xB8 2; ring-fixed: ring with fixed exposure "
                          "(camera stays awake); ring-fetch: ring + a pair fetch every --fetch-every s; "
                          "timed: 0xB8 1 (a picture sent every period)")
-    ap.add_argument("--format", choices=sorted(FORMATS), default="jpeg85", help="0xB3 before starting")
+    ap.add_argument("--format", choices=sorted(FORMATS), default="jpeg85", help="0xB3 before starting; raw: frames "
+                    "fetched from the ring come as JPEG q85 (firmware default 0xBD 2 85, hub #163) unless --fetch-raw")
+    ap.add_argument("--fetch-raw", action="store_true", help="0xBD 0: fetch raw ring frames as stored (300 KB each)")
     ap.add_argument("--period", type=int, default=1000, help="ms")
     ap.add_argument("--interval-ms", type=float, default=None,
                     help="not used for the direct connection (the computer picks it); recorded only")
@@ -250,6 +252,8 @@ def main():
                 # 5. setting (mode 3: the board's own clock, no bridge reference needed)
                 if a.setting != "idle":
                     send(P.set_format_command(*FORMATS[a.format]), f"0xB3 {a.format}")
+                    if a.fetch_raw:
+                        send(P.fetch_format_command(P.FORMAT_RAW), "0xBD 0")
                 if a.setting == "idle":
                     send(P.ring_command(0), "0xB8 0 (ring stopped)")
                 elif a.setting in ("ring", "ring-fetch"):

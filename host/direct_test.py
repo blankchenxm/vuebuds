@@ -31,6 +31,7 @@ import argparse
 import asyncio
 import datetime
 import json
+import os
 import pathlib
 import statistics
 import sys
@@ -127,6 +128,8 @@ class Link:
     async def connect(self):
         dev = None
         side = protocol.SIDE_OF_HOST_NAME.get(self.name)
+        if os.environ.get("VUEBUDS_BY_UUID"):  # two pairs of boards with the same names in range (hub #142)
+            side = None
         if side:  # V3 firmware that names its side (mustardL / mustardR): no saved UUID needed
             dev = (await protocol.scan_sides(8.0, want=[side])).get(side)
         if dev is None:  # plain "mustard" (older firmware, DK): the UUID / address saved for this board

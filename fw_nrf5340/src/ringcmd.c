@@ -9,6 +9,7 @@
 
 #include "ble.h"
 #include "camera.h"
+#include "codec.h"
 #include "image.h"
 #include "psram.h"
 #include "ring.h"
@@ -59,6 +60,9 @@ static bool m_inited;
 static uint32_t m_seq;               // ring frame numbers, from 1 (since boot)
 static uint32_t m_period_ms;         // of the last ring start (for "nearest" at the ends)
 static volatile bool m_fetch_busy;   // a 0xBA is queued or going out
+static bool m_answered;              // sendSeq() answered with an R_NONE itself (bad read-back)
+// 0xBD (INTERFACES C2, hub #163): how 0xBA sends raw ring frames. Boot default: JPEG q85.
+static volatile uint8_t m_fetch_format = BLE_FORMAT_JPEG, m_fetch_quality = RINGCMD_FETCH_QUALITY_DEFAULT;
 static struct k_spinlock m_clock_lock;
 static uint8_t m_last_clock = SNAPSHOT_CLOCK_NONE;
 static volatile uint8_t m_ring_generation;  // the clock generation the ring's times were stored in
@@ -317,6 +321,20 @@ void ringcmdCommand(const ble_command_t *cmd)
     case RINGCMD_FETCH:
       fetchCommand(d, cmd->len);
       break;
+    case RINGCMD_FETCH_FORMAT:
+      // 0xBD <format> [<quality>]: 0 = as stored, 2 <1-100> = raw frames as JPEG of this quality (no reply)
+      if (cmd->len >= 2 && d[1] == BLE_FORMAT_RAW) {
+        m_fetch_format = BLE_FORMAT_RAW;
+      } else if (cmd->len >= 3 && d[1] == BLE_FORMAT_JPEG && d[2] >= 1 && d[2] <= 100) {
+        m_fetch_quality = d[2];
+        m_fetch_format = BLE_FORMAT_JPEG;
+      } else {
+        NRF_LOG_RAW_INFO("%08d [ringcmd] bad 0xBD (%u bytes), fetch format unchanged\n", systemTimeGetMs(), cmd->len);
+        break;
+      }
+      NRF_LOG_RAW_INFO("%08d [ringcmd] fetch format: %s q%u\n", systemTimeGetMs(),
+                       m_fetch_format == BLE_FORMAT_RAW ? "as stored" : "raw -> JPEG", m_fetch_quality);
+      break;
   }
 }
 
@@ -460,7 +478,164 @@ static size_t readEntry(void *ctx, uint32_t offset, uint8_t *dst, size_t n)
   return n;
 }
 
-// R_FRAME + the frame with this number; false if it is gone or the link failed.
+/* ---- fetch-time JPEG (0xBD 2, INTERFACES C2, hub #163) ---- */
+
+// Encoder output: the RAM buffer first (the PNG state + spare RAM, hub #151); a JPEG that does not fit
+// moves to the PSRAM output area (512 KB, image.c) and goes on there. Same quality either way.
+typedef struct {
+  codec_io_t io;
+  uint8_t *ram;
+  uint32_t ram_cap, pos;
+  uint32_t out_base, out_cap;  // PSRAM output area, once moved there
+  bool in_psram, out_held, failed;
+} fetch_sink_t;
+
+typedef struct {
+  ring_entry_t e;
+  uint32_t crc;  // of the raw rows read back (against the stored CRC)
+  bool read_failed;
+} fetch_rows_t;
+
+// RINGCMD_FETCH_RAM_CAP: test option, a smaller RAM part (to exercise the move to the PSRAM).
+volatile uint32_t ringcmdFetchMoved, ringcmdFetchRawFallbacks, ringcmdFetchBadCrc;  // for the J-Link
+
+static int32_t fetchSinkWrite(codec_io_t *io, const uint8_t *data, int32_t len)
+{
+  fetch_sink_t *s = io->ctx;
+  if (s->failed) {
+    return 0;
+  }
+  if (!s->in_psram && s->pos + len <= s->ram_cap) {
+    memcpy(s->ram + s->pos, data, len);
+    s->pos += len;
+    return len;
+  }
+  if (!s->in_psram) {
+    if (!imageOutTake(&s->out_base, &s->out_cap)) {
+      s->failed = true;
+      return 0;
+    }
+    s->out_held = true;
+    if (s->pos && !psramWrite(s->out_base, s->ram, s->pos)) {
+      s->failed = true;
+      return 0;
+    }
+    s->in_psram = true;
+    ringcmdFetchMoved++;
+  }
+  if (s->pos + len > s->out_cap || !psramWrite(s->out_base + s->pos, data, len)) {
+    s->failed = true;
+    return 0;
+  }
+  s->pos += len;
+  return len;
+}
+
+static int32_t fetchSinkRead(codec_io_t *io, uint8_t *data, int32_t len)
+{
+  return 0;
+}
+
+static int32_t fetchSinkSeek(codec_io_t *io, int32_t position)
+{
+  return -1;
+}
+
+static size_t readFetchJpeg(void *ctx, uint32_t offset, uint8_t *dst, size_t n)
+{
+  fetch_sink_t *s = ctx;
+  if (offset + n > s->pos) {
+    return 0;
+  }
+  if (s->in_psram) {
+    return psramRead(s->out_base + offset, dst, n) ? n : 0;
+  }
+  memcpy(dst, s->ram + offset, n);
+  return n;
+}
+
+static int fetchRows(void *ctx, int y, uint8_t *band)
+{
+  fetch_rows_t *f = ctx;
+  uint32_t n = (uint32_t)f->e.width * 8;
+  if (!ringRead(&f->e, (uint32_t)y * f->e.width, band, n)) {
+    f->read_failed = true;
+    return -1;
+  }
+  f->crc = crc32_ieee_update(f->crc, band, n);
+  return 0;
+}
+
+#define FETCH_BAND_BYTES(w) ((((uint32_t)(w) * 8) + 7) & ~7u)
+
+/*
+ * A raw entry as JPEG: 1 = sent, 0 = gone / link failed, -1 = answered with R_NONE (bad read-back),
+ * -2 = could not encode (the caller sends it as stored).
+ */
+static int sendSeqJpeg(const ring_entry_t *e, uint8_t clock, uint8_t quality)
+{
+  // The RAM buffer is the PNG state: wait a little if a PNG / ring JPEG holds it right now.
+  bool held = false;
+  for (int i = 0; i < 100 && !(held = codecPngStateTake(CODEC_PNG_STATE_RING)); i++) {
+    k_msleep(10);
+  }
+  uint32_t buf_bytes = 0;
+  uint8_t *buf = held ? imageJpegBatchBuf(&buf_bytes) : NULL;
+  uint32_t band_bytes = FETCH_BAND_BYTES(e->width);
+  if (buf == NULL || buf_bytes < band_bytes + 1024 || (e->width & 7) || (e->height & 7)) {
+    if (held) {
+      codecPngStateGive();
+    }
+    return -2;
+  }
+  fetch_sink_t s = {.io = {fetchSinkWrite, fetchSinkRead, fetchSinkSeek, NULL}, .ram = buf + band_bytes,
+                    .ram_cap = buf_bytes - band_bytes};
+#ifdef RINGCMD_FETCH_RAM_CAP
+  s.ram_cap = MIN(s.ram_cap, RINGCMD_FETCH_RAM_CAP);
+#endif
+  s.io.ctx = &s;
+  fetch_rows_t f = {.e = *e};
+  uint32_t t0 = systemTimeGetMs();
+  int32_t n = codecJpegBands(e->width, e->height, quality, &s.io, fetchRows, &f, buf);
+  uint32_t encode_ms = systemTimeGetMs() - t0;
+  int rc;
+  if (f.read_failed || (n > 0 && f.crc != e->crc)) {
+    ringcmdFetchBadCrc++;
+    NRF_LOG_RAW_INFO("%08d [ringcmd] frame %u: raw read back %s (crc %08x, stored %08x): not sent\n", systemTimeGetMs(),
+                     e->seq, f.read_failed ? "failed" : "bad", f.crc, e->crc);
+    sendNone(R_NONE_BAD_READ);
+    rc = -1;
+  } else if (n <= 0 || s.failed || (uint32_t)n != s.pos) {
+    NRF_LOG_RAW_INFO("%08d [ringcmd] frame %u: JPEG q%u failed (%d, %u B%s), sent as stored\n", systemTimeGetMs(), e->seq,
+                     quality, n, s.pos, s.failed ? ", output area busy / full" : "");
+    ringcmdFetchRawFallbacks++;
+    rc = -2;
+  } else {
+    frame_reply_t fr = {.seq = e->seq, .capture_us = e->capture_us, .length = (uint32_t)n};
+    ble_frame_header_t h = {
+      .width = e->width, .height = e->height, .format = BLE_FORMAT_JPEG, .quality = quality, .length = (uint32_t)n,
+      .capture_us = (uint32_t)e->capture_us, .frame_id = (uint16_t)e->seq, .integration = e->integration,
+      .analog_gain = e->analog_gain, .digital_gain = e->digital_gain,
+      .flags = e->flags | BLE_HEADER_FROM_RING | BLE_HEADER_FETCH_ENCODED |
+               (clock == SNAPSHOT_CLOCK_BRIDGE ? BLE_HEADER_COMMON_CLOCK : 0),
+    };
+    uint32_t t1 = systemTimeGetMs();
+    bleLock();
+    bool ok = bleSendReply(R_FRAME, &fr, sizeof(fr)) && bleSendImage(&h, readFetchJpeg, &s);
+    bleUnlock();
+    NRF_LOG_RAW_INFO("%08d [ringcmd] sent %u (%u B JPEG q%u from raw%s, encode %u ms) in %u ms: raw crc ok%s\n",
+                     systemTimeGetMs(), e->seq, (uint32_t)n, quality, s.in_psram ? ", via PSRAM" : "", encode_ms,
+                     systemTimeGetMs() - t1, ok ? "" : ", SEND FAILED");
+    rc = ok ? 1 : 0;
+  }
+  if (s.out_held) {
+    imageOutGive();
+  }
+  codecPngStateGive();
+  return rc;
+}
+
+// R_FRAME + the frame with this number; false if it is gone or the link failed (also after an R_NONE 6).
 static bool sendSeq(uint32_t seq)
 {
   send_ctx_t c = {0};
@@ -476,6 +651,16 @@ static bool sendSeq(uint32_t seq)
     return false;
   }
   uint8_t clock = clockInUse();
+  if (c.e.format == BLE_FORMAT_RAW && m_fetch_format == BLE_FORMAT_JPEG) {
+    int rc = sendSeqJpeg(&c.e, clock, m_fetch_quality);
+    if (rc != -2) {
+      ringPin(0);
+      if (rc == -1) {
+        m_answered = true;  // R_NONE 6 already sent
+      }
+      return rc == 1;
+    }
+  }
   uint64_t t = c.e.capture_us;
   frame_reply_t fr = {.seq = c.e.seq, .capture_us = t, .length = c.e.len};
   ble_frame_header_t h = {
@@ -558,6 +743,7 @@ static void fetch(const job_t *j)
     return;
   }
   uint8_t sent = 0;
+  m_answered = false;
   for (uint32_t i = 0; i < count; i++) {
     if (j->conn != bleConnection()) {
       return;  // disconnected: the rest is dropped, the host asks again
@@ -572,7 +758,7 @@ static void fetch(const job_t *j)
   if (j->mode == 2) {
     bleSendReply(R_DONE, &sent, 1);
     NRF_LOG_RAW_INFO("%08d [ringcmd] R_DONE %u\n", systemTimeGetMs(), sent);
-  } else if (sent == 0) {
+  } else if (sent == 0 && !m_answered) {
     sendNone(R_NONE_OVERWRITTEN);  // overwritten between the lookup and the send
   }
 }

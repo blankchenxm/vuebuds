@@ -53,6 +53,9 @@ bool cameraReadExposure(camera_exposure_t *exposure);  // I2C; false while aslee
  * the sensor is awake, else right after the next wake. */
 void cameraSetExposure(const camera_exposure_t *exposure);
 bool cameraExposureManual(void);
+/* 0xB6 2 (INTERFACES C2, hub #163): auto exposure ceiling in lines (0 0: the table's defaults). */
+void cameraSetAeLimit(uint16_t max_intg, uint16_t flicker_step);
+void cameraApplyAeLimit(void);  // while the sensor is awake: writes a changed ceiling
 void cameraReapplyExposure(void);  // manual and awake: write the fixed values again
 
 #endif

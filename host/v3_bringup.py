@@ -335,6 +335,8 @@ def ringtime(a):
     try:
         with Link() as ss:
             ss.send(P.set_format_command(*fmt))
+            if fmt[0] == P.FORMAT_RAW:
+                ss.send(P.fetch_format_command(P.FORMAT_RAW))  # fetch the stored raw frame (hub #163)
             time.sleep(0.2)
             ss.ask(P.ring_command(a.period), (P.R_STATUS,), timeout=8)
             time.sleep(a.seconds)

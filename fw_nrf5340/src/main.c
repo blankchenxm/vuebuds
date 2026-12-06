@@ -183,7 +183,7 @@ static void processEvent(event_t event)
           }
           continue;
         }
-        if (cmd.data[0] == RINGCMD_STATUS || cmd.data[0] == RINGCMD_FETCH) {
+        if (cmd.data[0] == RINGCMD_STATUS || cmd.data[0] == RINGCMD_FETCH || cmd.data[0] == RINGCMD_FETCH_FORMAT) {
           ringcmdCommand(&cmd);  // also after a hand-over to the stream: the frames stay
           continue;
         }

@@ -51,6 +51,7 @@
 #endif
 
 static void applyPendingExposure(void);  // set before the sensor started (cameraSetExposure)
+static void aeLimitAfterInit(void);      // 0xB6 2: the table just wrote the default limit
 
 static bool cameraInitialized = false;
 static uint8_t m_state = CAMERA_STATE_UNCHECKED;  // cameraState()
@@ -101,6 +102,7 @@ void cameraInit(void)
     return;
   }
   ret_code_t err_code = sensor->init(CAMERA_MODE, CAMERA_TEST_PATTERN);
+  aeLimitAfterInit();
   if (err_code != NRF_SUCCESS) {
     NRF_LOG_RAW_INFO("[camera] %s init failed: 0x%x\n", sensor->name, err_code);
   }
@@ -328,6 +330,79 @@ static void applyPendingExposure(void)
   if (exposurePending && sensorAwake()) {
     writeExposure();
   }
+}
+
+/*
+ * Auto exposure ceiling (0xB6 2, INTERFACES C2, hub #163): the longest integration (MAX_INTG 0x2029/2A,
+ * lines) and the 60 Hz flicker step (FS_60HZ 0x203C/3D, lines). 0 = the configuration table's value.
+ * Out of range: the nearest allowed value (2 .. frame length - 4; step 1 .. that ceiling). Written while
+ * the sensor is awake (after a picture, before S2: snapshot.c), so it holds from the next wake on.
+ */
+#if defined(CAM_MODE_VGA)
+#define AE_MAX_INTG_LIMIT 512  // 516 - 4
+#elif defined(CAM_MODE_QQVGA)
+#define AE_MAX_INTG_LIMIT 152  // 156 - 4
+#else
+#define AE_MAX_INTG_LIMIT 272  // 276 - 4
+#endif
+#if defined(CAM_MODE_VGA) && defined(HM0360_MAX_INTG_LINES)
+#define AE_MAX_INTG_DEFAULT HM0360_MAX_INTG_LINES
+#else
+#define AE_MAX_INTG_DEFAULT AE_MAX_INTG_LIMIT  // hm0360_modes.c: frame length - 4
+#endif
+#if defined(CAM_MODE_VGA) && defined(HM0360_FS_60HZ_LINES)
+#define AE_FS_DEFAULT HM0360_FS_60HZ_LINES
+#else
+#define AE_FS_DEFAULT 0x011C  // not in the table: the sensor's power-up value
+#endif
+#define HM0360_MAX_INTG_H 0x2029
+#define HM0360_FS_60HZ_H 0x203C
+static uint16_t aeMaxIntg = AE_MAX_INTG_DEFAULT, aeFs = AE_FS_DEFAULT;          // wanted
+static uint16_t aeMaxIntgSet = AE_MAX_INTG_DEFAULT, aeFsSet = AE_FS_DEFAULT;    // in the sensor
+
+static void writeAeLimit(void)
+{
+  i2cWrite16(CAMERA_I2C_ADDR, HM0360_MAX_INTG_H, aeMaxIntg >> 8);
+  i2cWrite16(CAMERA_I2C_ADDR, HM0360_MAX_INTG_H + 1, aeMaxIntg & 0xFF);
+  i2cWrite16(CAMERA_I2C_ADDR, HM0360_FS_60HZ_H, aeFs >> 8);
+  i2cWrite16(CAMERA_I2C_ADDR, HM0360_FS_60HZ_H + 1, aeFs & 0xFF);
+  i2cWrite16NoVerify(CAMERA_I2C_ADDR, SENSOR_COMMAND_UPDATE, 0x01);
+  aeMaxIntgSet = aeMaxIntg;
+  aeFsSet = aeFs;
+  NRF_LOG_RAW_INFO("%08d [cam] AE ceiling written: max integration %u lines, flicker step %u lines\n", systemTimeGetMs(),
+                   aeMaxIntg, aeFs);
+}
+
+void cameraSetAeLimit(uint16_t max_intg, uint16_t flicker_step)
+{
+  if (sensor != NULL && sensor->model_id != 0x0360) {
+    NRF_LOG_RAW_INFO("[cam] AE ceiling is HM0360 only\n");
+    return;
+  }
+  if (max_intg == 0 && flicker_step == 0) {
+    aeMaxIntg = AE_MAX_INTG_DEFAULT;
+    aeFs = AE_FS_DEFAULT;
+  } else {
+    aeMaxIntg = max_intg == 0 ? AE_MAX_INTG_DEFAULT : CLAMP(max_intg, 2, AE_MAX_INTG_LIMIT);
+    aeFs = flicker_step == 0 ? AE_FS_DEFAULT : CLAMP(flicker_step, 1, aeMaxIntg);
+  }
+  NRF_LOG_RAW_INFO("%08d [cam] AE ceiling: max integration %u lines, flicker step %u lines (asked %u / %u)%s\n",
+                   systemTimeGetMs(), aeMaxIntg, aeFs, max_intg, flicker_step,
+                   sensorAwake() ? "" : " (after the next picture)");
+  cameraApplyAeLimit();
+}
+
+void cameraApplyAeLimit(void)
+{
+  if ((aeMaxIntg != aeMaxIntgSet || aeFs != aeFsSet) && sensorAwake()) {
+    writeAeLimit();
+  }
+}
+
+static void aeLimitAfterInit(void)
+{
+  aeMaxIntgSet = AE_MAX_INTG_DEFAULT;
+  aeFsSet = AE_FS_DEFAULT;
 }
 
 bool cameraExposureManual(void)

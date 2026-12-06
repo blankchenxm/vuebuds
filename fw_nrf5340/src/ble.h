@@ -19,6 +19,7 @@
 #define BLE_HEADER_SKIPPED         0x04  // 0xB8: at least one period was skipped before this picture
 #define BLE_HEADER_FROM_RING       0x08  // M2: sent out of the ring buffer (after an R_FRAME reply)
 #define BLE_HEADER_TIMED           0x10  // 0xB8: taken by the timed capture (not a 0xB2 request)
+#define BLE_HEADER_FETCH_ENCODED   0x20  // 0xBD: a raw ring frame encoded as JPEG when fetched (hub #163)
 
 typedef struct __packed {
   uint16_t width;

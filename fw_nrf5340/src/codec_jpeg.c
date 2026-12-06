@@ -3,9 +3,15 @@
 #include "JPEGENC.h"
 #include "jpegenc.inl"
 
+#include <zephyr/kernel.h>
+
 #include "codec.h"
 
 extern void *codecJpegState;  // codec.c
+
+// One encoder state for every user (ring store and 0xB2 on the main thread, fetch-time compression on
+// the ring sender thread, hub #163): one encode at a time.
+K_MUTEX_DEFINE(codecJpegLock);
 
 size_t codecJpegStateSize(void)
 {
@@ -18,7 +24,7 @@ static int32_t jpegWrite(JPEGE_FILE *file, uint8_t *data, int32_t len)
   return io->write(io, data, len);
 }
 
-int32_t codecJpeg(const uint8_t *pixels, int stride, int width, int height, int quality, codec_io_t *io)
+static int32_t encodeJpeg(const uint8_t *pixels, int stride, int width, int height, int quality, codec_io_t *io)
 {
   JPEGE_IMAGE *jpg = codecJpegState;
   if (jpg == NULL || quality < 1 || quality > 100) {
@@ -51,8 +57,8 @@ int32_t codecJpeg(const uint8_t *pixels, int stride, int width, int height, int 
  * frame stored in PSRAM when it is fetched). rows(ctx, y, band) fills band (width x 8 bytes, the
  * stride is width) with rows y .. y + 7 and returns 0, or a negative error.
  */
-int32_t codecJpegBands(int width, int height, int quality, codec_io_t *io, int (*rows)(void *ctx, int y, uint8_t *band),
-                       void *ctx, uint8_t *band)
+static int32_t encodeJpegBands(int width, int height, int quality, codec_io_t *io,
+                               int (*rows)(void *ctx, int y, uint8_t *band), void *ctx, uint8_t *band)
 {
   JPEGE_IMAGE *jpg = codecJpegState;
   if (jpg == NULL || quality < 1 || quality > 100 || (height & 7) || (width & 7)) {
@@ -84,4 +90,21 @@ int32_t codecJpegBands(int width, int height, int quality, codec_io_t *io, int (
   }
   int size = JPEGEncodeEnd(jpg);
   return size > 0 ? size : -jpg->iError - 100;
+}
+
+int32_t codecJpeg(const uint8_t *pixels, int stride, int width, int height, int quality, codec_io_t *io)
+{
+  k_mutex_lock(&codecJpegLock, K_FOREVER);
+  int32_t n = encodeJpeg(pixels, stride, width, height, quality, io);
+  k_mutex_unlock(&codecJpegLock);
+  return n;
+}
+
+int32_t codecJpegBands(int width, int height, int quality, codec_io_t *io, int (*rows)(void *ctx, int y, uint8_t *band),
+                       void *ctx, uint8_t *band)
+{
+  k_mutex_lock(&codecJpegLock, K_FOREVER);
+  int32_t n = encodeJpegBands(width, height, quality, io, rows, ctx, band);
+  k_mutex_unlock(&codecJpegLock);
+  return n;
 }

@@ -662,6 +662,8 @@ def main():
         fmt = (P.FORMAT_JPEG, args.quality) if args.quality else (P.FORMAT_RAW, 0)
         if not args.no_reset:
             ss.send(P.set_format_command(*fmt))
+            if fmt[0] == P.FORMAT_RAW:
+                ss.send(P.fetch_format_command(P.FORMAT_RAW))  # CRC check needs the stored bytes (hub #163)
             time.sleep(0.2)
         if "1" in tests:
             results["1"] = test1(ss, args.period_ms)  # leaves the ring running (restarted, empty)
