@@ -75,6 +75,7 @@
     再探测相机,没接就打 `[camera] no camera`;没相机时 `0xB8 1/2` 立刻停、`R_STATUS` 状态 0。**开发板的编译结果不含 V3 代码**。
     外接 J-Link 用 1 MHz(`host/protocol.py` 的 `swd_khz`)。上板步骤:`host/v3_bringup.py b0 … b4`。
     hub #163(INTERFACES C2,Xiaomeng 12-05):**`0xBD` 取图格式,开机默认 `2 85`**:环里的原图 `0xBA` 取时压成 JPEG(帧头标志 0x20,读回 CRC 不对回 `R_NONE` 6),`0xBD 0` 取原图;**`0xB6 2 <最长积分> <防闪烁步长>`** 运行时改自动曝光上限,拍完一张进 S2 前写。要原图的脚本先发 `0xBD 0`。
+    hub #184(INTERFACES C2,Xiaomeng 12-06):**开机、`0xBC`、任何重启后自动曝光最长约 8.3 ms**(VGA 12 行 × 688 µs,QVGA / QQVGA 22 行 × 376 µs,等于发过 `0xB6 2 N N`;初始化写完配置表后马上写,第一张就生效);`0xB6 0` 和 `0xB6 2` 里填 0 = 不加上限(VGA 512 行、步长 284 行);`R_STATUS` 59 字节,末尾加已设定的最长积分行数 u16 和一行的时间 u16 µs(固定曝光 / 没有相机时 0)。
     hub #151(Xiaomeng 12-05):V3 上环里的 JPEG 先攒在片内 RAM(借 PNG 编码器状态区,约 61 KB,`codecPngStateTake` 保护)再一次写进 PSRAM,放不下退回边压边写;`JPEG_STREAM_WRITE` 编回原做法。
     hub #142(Xiaomeng 12-05):V3 上 QSPI 空闲 5 ms 后关掉、HFCLK192M 停并把分频改回 /4;**TIMER1(数行)只在 MCLK 开着时跑**(原来 `capture_init` 后一直跑)。
     hub #92(Xiaomeng 11-22):**V3 上 PSRAM 默认四线 48 MHz、64 B 一段**(开发板仍单线 48 MHz / 32 B);PMIC LDO(+1V8)1.85 → 1.8 V;
@@ -140,7 +141,7 @@
   - **sysbuild 下 `-DCAM_MODE=…` 传不到应用镜像**:要写 `-Dfw_nrf5340_CAM_MODE=…`,CMakeLists 里用 `zephyr_get(... SYSBUILD LOCAL)` 读(`dk5340.py` 已处理)。新加 `.conf` / overlay 文件后要 `--pristine`,否则不生效(网络核配置因此没生效过,一帧要传 12 s)。
   - **SPIS DMA 起始地址必须 4 字节对齐**(52840 不需要):`frame_pool_init(frame_bytes, dma_offset)` 把槽前移 0–3 字节。
   - **SPIS 用模式 1(PCLK 下降沿采样)**,两颗传感器都是(用户 10-06 选方案 A;`fw/` 是模式 0)。模式 0 时 HM0360 实景全是随机噪点,而彩条干净:**彩条位翻转少,不能用来证明采样边沿没问题**,要看实景。
-  - **VGA(只 HM0360、只 5340)**(用户 10-07 要求):`-Mode VGA`,不子采样,行长 768、帧长 516(帧周期 396 ms),DMA 5 段 × `61440`;推流约 4 s 一帧(1270 包);Monitor 只存 1 个槽(用户同意),默认周期 1000 ms(每次唤醒 MCLK 开约 685 ms,500 ms 会一半 overrun)。`fw/` 不编 VGA。
+  - **VGA(只 HM0360、只 5340)**(用户 10-07 要求):`-Mode VGA`,不子采样,行长 768、帧长 516(帧周期 396 ms);**12-06 起行长 688**(一行 640 µs 数据 + 48 µs 消隐,帧周期 355 ms;hub #160 / #184,Xiaomeng 12-06 定,INTERFACES C2:两块 V3 上 680 起正常,672 及以下相机把一行悄悄抬到约 675 µs、第一段 DMA 少一行,每张判坏),DMA 5 段 × `61440`;推流约 4 s 一帧(1270 包);Monitor 只存 1 个槽(用户同意),默认周期 1000 ms(每次唤醒 MCLK 开约 685 ms,500 ms 会一半 overrun)。`fw/` 不编 VGA。
   - **帧边界超时(采完后)16 ms**,VGA 30 ms(用户 10-07 选方案 B;`fw/` 是 30 ms)。原因:**HM0360 某帧里 AE 调了增益,这一帧末尾就没有 FVLD 低脉冲**(59 次唤醒 30/30、28/28 完全对应),只能超时强制睡眠;强制睡眠不会让下次唤醒多等一帧。
   - `CAMERA_MODE_*` 是枚举,`#if CAMERA_MODE == …` 永远成立(都当成 0);按模式条件编译用 CMake 定义的 `CAM_MODE_VGA` 等宏 + `#ifdef`。
   - **帧缓冲池 = 剩余全部 RAM**(用户 10-06 决定):`_end` 到 `__kernel_ram_end`,约 413 KB;libc malloc 已关(`CONFIG_COMMON_LIBC_MALLOC=n`),不要再打开,也不要用 `malloc`。编译输出的 RAM 占用不含帧池。

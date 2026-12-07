@@ -31,6 +31,9 @@ this script first: one program per PPK2), and compare the mean current before tr
 The debug session is closed by the power cycle (flashing leaves the chip's debug logic on until power
 is removed). Nothing reads RTT here. Results: logs/ppk2/<time>_<label>/ (current_uA.f32,
 summary.json with the setting, the commands, R_STATUS before / after and the frame counts).
+
+Note (hub #184): the settings that send 0xB6 0 (auto exposure) leave the board WITHOUT the boot ceiling (~8.3 ms)
+until 0xBC / a restart; firmware from hub #184 starts with the ceiling, 0xB6 0 removes it.
 """
 import argparse
 import json

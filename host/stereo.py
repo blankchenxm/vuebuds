@@ -14,6 +14,9 @@ on both (control command 0xB2) at the same time, rotate each and show them side 
 S saves the pair on screen to captures/stereo/<time>/: left.png, right.png (rotated, native
 resolution) and info.json (timings). Stitch saved pairs offline with stitch.py.
 The first pair after a board (re)connects includes the camera init and cannot be saved (warm-up).
+
+Note (hub #184): the settings that send 0xB6 0 (auto exposure) leave the board WITHOUT the boot ceiling (~8.3 ms)
+until 0xBC / a restart; firmware from hub #184 starts with the ceiling, 0xB6 0 removes it.
 """
 import argparse
 import asyncio

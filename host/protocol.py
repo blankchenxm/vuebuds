@@ -206,7 +206,9 @@ def fetch_format_command(fmt: int, quality: int = 85) -> bytes:
 
 
 def set_ae_limit_command(max_integration: int = 0, flicker_step: int = 0) -> bytes:
-    """0xB6 2: automatic exposure with this ceiling, in lines (VGA line 768 us); 0 0 = the defaults (INTERFACES C2)."""
+    """0xB6 2: automatic exposure with this ceiling, in lines; 0 = no ceiling (INTERFACES C2). One line: R_STATUS
+    line_us (firmware from hub #184: VGA 688 us, QVGA / QQVGA 376 us; older firmware VGA 768 us). From boot the
+    ceiling is ~8.3 ms (VGA 12 lines, QVGA / QQVGA 22; older firmware: none)."""
     return bytes([CMD_SET_EXPOSURE, 2]) + struct.pack("<HH", max_integration, flicker_step)
 
 
@@ -294,6 +296,11 @@ def parse_reply(payload: bytes, now: float) -> Optional[Reply]:
             f["generation"] = body[STATUS.size + 1] if len(body) > STATUS.size + 1 else None
             f["grid_changes"] = (struct.unpack_from("<H", body, STATUS.size + 2)[0]
                                  if len(body) >= STATUS.size + 4 else None)
+            # hub #184: auto exposure ceiling set (lines, 0 = fixed / no camera) and one line in us; None before
+            f["ae_ceiling"] = (struct.unpack_from("<H", body, STATUS.size + 4)[0]
+                               if len(body) >= STATUS.size + 6 else None)
+            f["line_us"] = (struct.unpack_from("<H", body, STATUS.size + 6)[0]
+                            if len(body) >= STATUS.size + 8 else None)
             return Reply(kind, f, now)
         if kind == R_FRAME:
             return Reply(kind, dict(zip(("seq", "capture_us", "length"), R_FRAME_S.unpack_from(body))), now)

@@ -178,7 +178,7 @@ ring and index (the timed capture stops, a stream pauses until the next `0xB1`);
 `0xBB <token>` answers `R_TIME` (token, write arrived, reply handed to the stack, clock, clock
 generation), sent between two packets of a frame going out. `0xB8 3 <period> <T0>` runs the ring on
 the board's own clock (RTC0, T0 + k * period). The ring index keeps board times; replies convert them
-to the clock in use. `R_STATUS` is 55 bytes (state 3, clock generation, grid changes). The RPMsg work
+to the clock in use. `R_STATUS` is 59 bytes (state 3, clock generation, grid changes; from hub #184 the auto exposure ceiling set, lines, and one line in us). The RPMsg work
 queue carrying HCI from the network core is cooperative (overlay), so BLE input does not wait for the
 main thread's JPEG encode. Tests: `host/direct_accept.py`.
 

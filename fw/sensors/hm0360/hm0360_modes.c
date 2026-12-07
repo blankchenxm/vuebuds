@@ -329,9 +329,11 @@ const size_t hm0360_mode_qqvga_count = HM0360_TABLE_COUNT(hm0360_mode_qqvga);
 
 /*
  * VGA (full array, no sub-sampling), nRF5340 only (a frame is 300 KB). One line is
- * 640 px x 8 bit / 8 MHz = 640 us of data, so the line length is the datasheet default
- * 768 (128 us of horizontal blanking). Frame length = output lines + 36 like the other
- * modes: 516 x 768 us = 396 ms (2.5 fps). MAX_INTG = frame length - 4.
+ * 640 px x 8 bit / 8 MHz = 640 us of data; the line length is 688 (48 us of horizontal
+ * blanking; the datasheet default 768 until 12-06, hub #160 / #184: 680 and up work on both
+ * V3 boards, 672 and below are silently raised to ~675 us and the first DMA segment comes up
+ * one line short). Frame length = output lines + 36 like the other modes: 516 x 688 us =
+ * 355 ms (2.8 fps). MAX_INTG = frame length - 4.
  */
 const hm0360_regval_t hm0360_mode_vga[] = {
   HM0360_REG_WRITE(HM0360_REG_H_SUBSAMPLE, HM0360_SUB_FULL),
@@ -339,8 +341,8 @@ const hm0360_regval_t hm0360_mode_vga[] = {
   HM0360_REG_WRITE(HM0360_REG_BINNING_MODE, HM0360_BINNING_OFF),
   HM0360_REG_WRITE(HM0360_REG_FRAME_LENGTH_LINES_H, 0x02),
   HM0360_REG_WRITE(HM0360_REG_FRAME_LENGTH_LINES_L, 0x04),  // 516
-  HM0360_REG_WRITE(HM0360_REG_LINE_LENGTH_PCK_H, 0x03),
-  HM0360_REG_WRITE(HM0360_REG_LINE_LENGTH_PCK_L, 0x00),     // 768
+  HM0360_REG_WRITE(HM0360_REG_LINE_LENGTH_PCK_H, 0x02),
+  HM0360_REG_WRITE(HM0360_REG_LINE_LENGTH_PCK_L, 0xB0),     // 688
 #ifdef HM0360_MAX_INTG_LINES
   // Build option (hub #134 C2, measurement images only): a lower ceiling for the auto exposure.
   HM0360_REG_WRITE(HM0360_REG_MAX_INTG_H, (HM0360_MAX_INTG_LINES >> 8) & 0xFF),

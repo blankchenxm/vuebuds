@@ -51,11 +51,13 @@
 #endif
 
 static void applyPendingExposure(void);  // set before the sensor started (cameraSetExposure)
-static void aeLimitAfterInit(void);      // 0xB6 2: the table just wrote the default limit
+static void aeLimitAfterInit(void);      // 0xB6 2: the table just wrote its limit; write the wanted one
+static void writeAeLimit(void);
 
 static bool cameraInitialized = false;
 static uint8_t m_state = CAMERA_STATE_UNCHECKED;  // cameraState()
 static const camera_sensor_t *sensor = NULL;
+static uint16_t m_probed_model;  // cameraProbe() at boot (V3): the sensor before cameraInit() runs
 static camera_mode_info_t modeInfo;
 
 /*
@@ -202,6 +204,7 @@ uint16_t cameraProbe(void)
     return 0;
   }
   m_state = CAMERA_STATE_PRESENT;
+  m_probed_model = model;
   NRF_LOG_RAW_INFO("[camera] found model 0x%04x, silicon revision 0x%02x (0x0003: 0x%02x)\n", model, id[2], id[3]);
   return model;
 }
@@ -333,32 +336,46 @@ static void applyPendingExposure(void)
 }
 
 /*
- * Auto exposure ceiling (0xB6 2, INTERFACES C2, hub #163): the longest integration (MAX_INTG 0x2029/2A,
- * lines) and the 60 Hz flicker step (FS_60HZ 0x203C/3D, lines). 0 = the configuration table's value.
- * Out of range: the nearest allowed value (2 .. frame length - 4; step 1 .. that ceiling). Written while
- * the sensor is awake (after a picture, before S2: snapshot.c), so it holds from the next wake on.
+ * Auto exposure ceiling (0xB6 2, INTERFACES C2, hub #163 / #184): the longest integration (MAX_INTG 0x2029/2A,
+ * lines) and the 60 Hz flicker step (FS_60HZ 0x203C/3D, lines). From boot (and after 0xBC / any restart) the
+ * ceiling is about 8.3 ms (VGA 12 lines, QVGA / QQVGA 22). 0 = no ceiling: the longest the frame allows
+ * (frame length - 4) and the power-up step 284 (clamped to the ceiling). Out of range: the nearest allowed
+ * value (2 .. frame length - 4; step 1 .. that ceiling). Written while the sensor is awake (after a picture,
+ * before S2: snapshot.c; and right after the configuration table at init), so it holds from the next picture.
  */
 #if defined(CAM_MODE_VGA)
 #define AE_MAX_INTG_LIMIT 512  // 516 - 4
+#define CAMERA_LINE_US 688     // VGA line length (hub #160 / #184, INTERFACES C2): 640 us of data + 48
 #elif defined(CAM_MODE_QQVGA)
 #define AE_MAX_INTG_LIMIT 152  // 156 - 4
+#define CAMERA_LINE_US 376
 #else
 #define AE_MAX_INTG_LIMIT 272  // 276 - 4
+#define CAMERA_LINE_US 376
 #endif
+// "No ceiling" (0xB6 0, or 0 in 0xB6 2): the longest the frame allows, and the sensor's power-up flicker
+// step (284 lines). The configuration tables write the same longest integration; the step is not written.
 #if defined(CAM_MODE_VGA) && defined(HM0360_MAX_INTG_LINES)
-#define AE_MAX_INTG_DEFAULT HM0360_MAX_INTG_LINES
+#define AE_MAX_INTG_TABLE HM0360_MAX_INTG_LINES
 #else
-#define AE_MAX_INTG_DEFAULT AE_MAX_INTG_LIMIT  // hm0360_modes.c: frame length - 4
+#define AE_MAX_INTG_TABLE AE_MAX_INTG_LIMIT  // hm0360_modes.c: frame length - 4
 #endif
 #if defined(CAM_MODE_VGA) && defined(HM0360_FS_60HZ_LINES)
-#define AE_FS_DEFAULT HM0360_FS_60HZ_LINES
+#define AE_FS_TABLE HM0360_FS_60HZ_LINES
 #else
-#define AE_FS_DEFAULT 0x011C  // not in the table: the sensor's power-up value
+#define AE_FS_TABLE 0x011C  // not in the table: the sensor's power-up value
+#endif
+#define AE_FS_NO_CEILING 0x011C
+// Boot ceiling (hub #184, INTERFACES C2, Xiaomeng 12-06): about 8.3 ms, as if 0xB6 2 N N had been sent.
+#if defined(CAM_MODE_VGA)
+#define AE_BOOT_LINES 12  // 12 x 688 us = 8.26 ms
+#else
+#define AE_BOOT_LINES 22  // 22 x 376 us = 8.27 ms
 #endif
 #define HM0360_MAX_INTG_H 0x2029
 #define HM0360_FS_60HZ_H 0x203C
-static uint16_t aeMaxIntg = AE_MAX_INTG_DEFAULT, aeFs = AE_FS_DEFAULT;          // wanted
-static uint16_t aeMaxIntgSet = AE_MAX_INTG_DEFAULT, aeFsSet = AE_FS_DEFAULT;    // in the sensor
+static uint16_t aeMaxIntg = AE_BOOT_LINES, aeFs = AE_BOOT_LINES;          // wanted (boot: the boot ceiling)
+static uint16_t aeMaxIntgSet = AE_MAX_INTG_TABLE, aeFsSet = AE_FS_TABLE;  // in the sensor
 
 static void writeAeLimit(void)
 {
@@ -379,13 +396,9 @@ void cameraSetAeLimit(uint16_t max_intg, uint16_t flicker_step)
     NRF_LOG_RAW_INFO("[cam] AE ceiling is HM0360 only\n");
     return;
   }
-  if (max_intg == 0 && flicker_step == 0) {
-    aeMaxIntg = AE_MAX_INTG_DEFAULT;
-    aeFs = AE_FS_DEFAULT;
-  } else {
-    aeMaxIntg = max_intg == 0 ? AE_MAX_INTG_DEFAULT : CLAMP(max_intg, 2, AE_MAX_INTG_LIMIT);
-    aeFs = flicker_step == 0 ? AE_FS_DEFAULT : CLAMP(flicker_step, 1, aeMaxIntg);
-  }
+  // 0 = no ceiling (INTERFACES C2): the longest the frame allows / the power-up step (clamped to the ceiling)
+  aeMaxIntg = max_intg == 0 ? AE_MAX_INTG_LIMIT : CLAMP(max_intg, 2, AE_MAX_INTG_LIMIT);
+  aeFs = flicker_step == 0 ? MIN(AE_FS_NO_CEILING, aeMaxIntg) : CLAMP(flicker_step, 1, aeMaxIntg);
   NRF_LOG_RAW_INFO("%08d [cam] AE ceiling: max integration %u lines, flicker step %u lines (asked %u / %u)%s\n",
                    systemTimeGetMs(), aeMaxIntg, aeFs, max_intg, flicker_step,
                    sensorAwake() ? "" : " (after the next picture)");
@@ -401,8 +414,32 @@ void cameraApplyAeLimit(void)
 
 static void aeLimitAfterInit(void)
 {
-  aeMaxIntgSet = AE_MAX_INTG_DEFAULT;
-  aeFsSet = AE_FS_DEFAULT;
+  // The table just wrote its own values; write the wanted ceiling right away (boot: the boot ceiling), so
+  // the first picture already has it (hub #184). The sensor is awake and MCLK runs during the init.
+  aeMaxIntgSet = AE_MAX_INTG_TABLE;
+  aeFsSet = AE_FS_TABLE;
+  if (sensor != NULL && sensor->model_id == 0x0360 && (aeMaxIntg != aeMaxIntgSet || aeFs != aeFsSet)) {
+    writeAeLimit();
+  }
+}
+
+static bool isHm0360(void)
+{
+  // after cameraInit(): the sensor in use; before it (V3 boots with only cameraProbe()): the probed model
+  return m_state == CAMERA_STATE_PRESENT &&
+         ((sensor != NULL && sensor->model_id == 0x0360) || (sensor == NULL && m_probed_model == 0x0360));
+}
+
+uint16_t cameraAeCeilingLines(void)
+{
+  // R_STATUS (hub #184): the ceiling set (from the next picture on); 0 with fixed exposure or no HM0360
+  return (isHm0360() && !exposureManual) ? aeMaxIntg : 0;
+}
+
+uint16_t cameraLineUs(void)
+{
+  // R_STATUS (hub #184): one line in us (= the table's line length, sensor clock 1 MHz); 0 without an HM0360
+  return isHm0360() ? CAMERA_LINE_US : 0;
 }
 
 bool cameraExposureManual(void)

@@ -7,6 +7,9 @@
 Per picture: T, each board's capture time - T (wake -> FVLD rise: the sensor's own metering after
 the S2 wake) and left - right. Per USB sync: bridge - PC offset and round trip. The boards are
 rebooted ('X') first; the first picture after boot is taken at once (camera start), so it is dropped.
+
+Note (hub #184): the settings that send 0xB6 0 (auto exposure) leave the board WITHOUT the boot ceiling (~8.3 ms)
+until 0xBC / a restart; firmware from hub #184 starts with the ceiling, 0xB6 0 removes it.
 """
 import argparse
 import csv
