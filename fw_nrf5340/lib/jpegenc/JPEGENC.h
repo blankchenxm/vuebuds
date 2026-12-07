@@ -85,10 +85,18 @@ int32_t iLen;  // length of data in accumulator
 uint32_t ulAcc; // code accumulator (holds codes until at least 32-bits ready to write
 } PIL_CODE;
 // 32-bit output stage assumes that unaligned writes are not allowed
+// vuebuds fix (hub #175, Issue #61): a code of 26+ bits (Huffman code + magnitude, q95) can still not fit after
+// the whole bytes are flushed (up to 7 bits stay in the accumulator); the original then shifted by a negative
+// amount and the code was lost (Cortex-M: shift >= 32 gives 0). Write the high part, flush 4 bytes, keep the rest.
 #define STORECODE(pOut, iLen, ulCode, ulAcc, iNewLen) \
         if (iLen+iNewLen > 32) { while (iLen >= 8) \
                         {unsigned char c = (unsigned char)(ulAcc >> 24); *pOut++ = c; \
-        if (c == 0xff) { *pOut++ = 0;} ulAcc <<= 8; iLen -= 8; }} \
+        if (c == 0xff) { *pOut++ = 0;} ulAcc <<= 8; iLen -= 8; } \
+        if (iLen+iNewLen > 32) { int iLo_ = (int)(iLen + iNewLen - 32); \
+        ulAcc |= (uint32_t)ulCode >> iLo_; \
+        for (int b_ = 0; b_ < 4; b_++) {unsigned char c = (unsigned char)(ulAcc >> 24); *pOut++ = c; \
+        if (c == 0xff) { *pOut++ = 0;} ulAcc <<= 8; } \
+        ulCode &= (1u << iLo_) - 1; iLen = 0; iNewLen = iLo_; }} \
         iLen += iNewLen; ulAcc |= (ulCode << (32-iLen));
 #endif
 
