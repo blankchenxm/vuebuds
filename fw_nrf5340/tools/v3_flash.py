@@ -196,7 +196,7 @@ def main():
             if code:
                 fail(3, f"network core failed: {out[-400:]}")
     if net_ok:
-        say(f"programming the application core of {BOARDS[serial]} (J-Link {serial})")
+        say(f"programming the application core of {known[0]} ({known[1]} board, J-Link {serial})")
         code, out = program(serial, image, "application")
     if not net_ok or (code and "protect" in out.lower()):
         if not a.allow_recover:
@@ -221,7 +221,7 @@ def main():
     code, out = run(["reset", "--serial-number", serial], timeout=30)
     if code:
         fail(3, f"programmed and verified, but the reset failed: {out[-400:]}")
-    print(f"OK {serial} {BOARDS[serial]} {image.name} {time.monotonic() - t0:.1f} s", flush=True)
+    print(f"OK {serial} {known[0]} {image.name} {time.monotonic() - t0:.1f} s ({known[1]} board, {addr})", flush=True)
 
 
 if __name__ == "__main__":
