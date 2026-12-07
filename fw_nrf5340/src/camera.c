@@ -57,6 +57,7 @@ static void writeAeLimit(void);
 static bool cameraInitialized = false;
 static uint8_t m_state = CAMERA_STATE_UNCHECKED;  // cameraState()
 static const camera_sensor_t *sensor = NULL;
+static uint16_t m_probed_model;  // cameraProbe() at boot (V3): the sensor before cameraInit() runs
 static camera_mode_info_t modeInfo;
 
 /*
@@ -203,6 +204,7 @@ uint16_t cameraProbe(void)
     return 0;
   }
   m_state = CAMERA_STATE_PRESENT;
+  m_probed_model = model;
   NRF_LOG_RAW_INFO("[camera] found model 0x%04x, silicon revision 0x%02x (0x0003: 0x%02x)\n", model, id[2], id[3]);
   return model;
 }
@@ -421,17 +423,23 @@ static void aeLimitAfterInit(void)
   }
 }
 
+static bool isHm0360(void)
+{
+  // after cameraInit(): the sensor in use; before it (V3 boots with only cameraProbe()): the probed model
+  return m_state == CAMERA_STATE_PRESENT &&
+         ((sensor != NULL && sensor->model_id == 0x0360) || (sensor == NULL && m_probed_model == 0x0360));
+}
+
 uint16_t cameraAeCeilingLines(void)
 {
   // R_STATUS (hub #184): the ceiling set (from the next picture on); 0 with fixed exposure or no HM0360
-  return (m_state == CAMERA_STATE_PRESENT && sensor != NULL && sensor->model_id == 0x0360 && !exposureManual)
-             ? aeMaxIntg : 0;
+  return (isHm0360() && !exposureManual) ? aeMaxIntg : 0;
 }
 
 uint16_t cameraLineUs(void)
 {
   // R_STATUS (hub #184): one line in us (= the table's line length, sensor clock 1 MHz); 0 without an HM0360
-  return (m_state == CAMERA_STATE_PRESENT && sensor != NULL && sensor->model_id == 0x0360) ? CAMERA_LINE_US : 0;
+  return isHm0360() ? CAMERA_LINE_US : 0;
 }
 
 bool cameraExposureManual(void)
