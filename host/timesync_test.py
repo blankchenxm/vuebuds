@@ -8,8 +8,8 @@ Per picture: T, each board's capture time - T (wake -> FVLD rise: the sensor's o
 the S2 wake) and left - right. Per USB sync: bridge - PC offset and round trip. The boards are
 rebooted ('X') first; the first picture after boot is taken at once (camera start), so it is dropped.
 
-Note (hub #184): the settings that send 0xB6 0 (auto exposure) leave the board WITHOUT the boot ceiling (~8.3 ms)
-until 0xBC / a restart; firmware from hub #184 starts with the ceiling, 0xB6 0 removes it.
+Note (hub #184): --exposure fixed sends 0xB6 1; at the end the boards are restarted (0xBC) to get the boot
+exposure back (auto, ceiling ~8.3 ms). The default (auto) sends no 0xB6.
 """
 import argparse
 import csv
@@ -87,6 +87,10 @@ def main():
             time.sleep(max(0.0, min(next_shot - time.monotonic(), 1.0)))
         time.sleep(3.0)
         shots = [(t, T) for t, cmd, T in br.timed if cmd == CMD_SNAPSHOT_AT and T]
+        if args.exposure == "fixed":
+            # hub #184: back to the boot exposure (auto with the ~8.3 ms ceiling). The bridge does not hand the
+            # R_STATUS of the start to this script, so the board is restarted (0xBC) instead of restored.
+            br.write(mask, protocol.reboot_command())
     for lg in loggers:
         lg.stop()
 

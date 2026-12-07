@@ -212,6 +212,25 @@ def set_ae_limit_command(max_integration: int = 0, flicker_step: int = 0) -> byt
     return bytes([CMD_SET_EXPOSURE, 2]) + struct.pack("<HH", max_integration, flicker_step)
 
 
+NO_CEILING_LINES = (512, 272, 152)  # VGA / QVGA / QQVGA: the "no ceiling" longest integration (frame length - 4)
+
+
+def ae_restore_command(status: Optional[dict]) -> Optional[bytes]:
+    """What puts the auto exposure ceiling back as it was in `status` (an R_STATUS read at the start of a
+    script): a script that changes the exposure sends this when it is done (hub #184 / #160). Firmware from
+    hub #184 reports the ceiling set: N lines -> 0xB6 2 N N (the boot default has the step equal to the
+    ceiling); the "no ceiling" value -> 0xB6 0; 0 (fixed exposure / no camera) -> None (leave it). Older
+    firmware (no field) has no ceiling at all -> 0xB6 0, as these scripts sent before."""
+    ceiling = (status or {}).get("ae_ceiling")
+    if ceiling is None:
+        return set_exposure_command(None)
+    if ceiling == 0:
+        return None
+    if ceiling in NO_CEILING_LINES:
+        return set_exposure_command(None)
+    return set_ae_limit_command(ceiling, ceiling)
+
+
 def set_exposure_command(integration: Optional[int] = None, analog_gain: int = 0, digital_gain: int = 0) -> bytes:
     """None: automatic exposure; else fixed register values (HM0360)."""
     if integration is None:
