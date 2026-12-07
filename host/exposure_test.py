@@ -10,7 +10,8 @@ After each segment the ring stops and every picture of it is fetched as JPEG q95
 raw pictures per board (0xBD 0) for later denoising tests. Pictures and a CSV stay on this computer:
   host/captures/exposure_c3/<time>/<light>/<ceiling>/<segment>/<L|R>_<seq>_<ceiling>.jpg | .png (raw)
   host/captures/exposure_c3/<time>/pictures.csv
-At the end the exposure goes back to the default (0xB6 0) and the fetch format to JPEG 85 (0xBD 2 85).
+At the end the exposure ceiling goes back to what the board had at the start (R_STATUS; hub #184) and the fetch
+format to JPEG 85 (0xBD 2 85).
 
   VUEBUDS_BY_UUID=1 .venv/bin/python exposure_test.py               # the real test (prompts)
   VUEBUDS_BY_UUID=1 .venv/bin/python exposure_test.py --dry-run     # no prompts, short segments
@@ -118,8 +119,11 @@ async def main(a):
     out.mkdir(parents=True, exist_ok=True)
     rows, log = [], []
     links = [dt.Link("v3-left"), dt.Link("v3-right")]
+    restore = {}
     for l in links:
         await l.connect()
+        _, st = await l.status()
+        restore[l.name] = P.ae_restore_command(st.fields if st else None)  # the ceiling at the start (hub #184)
     t_start = time.monotonic()
     try:
         for l in links:
@@ -164,7 +168,8 @@ async def main(a):
         for l in links:
             try:
                 await l.request(P.ring_command(0), P.R_STATUS)
-                await l.write(P.set_exposure_command(None))
+                if restore.get(l.name):
+                    await l.write(restore[l.name])  # the exposure ceiling as it was at the start (hub #184)
                 await l.write(P.fetch_format_command(P.FORMAT_JPEG, 85))
             except Exception:
                 pass

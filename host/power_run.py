@@ -32,8 +32,8 @@ The debug session is closed by the power cycle (flashing leaves the chip's debug
 is removed). Nothing reads RTT here. Results: logs/ppk2/<time>_<label>/ (current_uA.f32,
 summary.json with the setting, the commands, R_STATUS before / after and the frame counts).
 
-Note (hub #184): the settings that send 0xB6 0 (auto exposure) leave the board WITHOUT the boot ceiling (~8.3 ms)
-until 0xBC / a restart; firmware from hub #184 starts with the ceiling, 0xB6 0 removes it.
+Note (hub #184): the ring settings send 0xB6 0 (auto exposure, NO ceiling) or 0xB6 1, so they are measured
+without the boot ceiling (~8.3 ms); at the end the ceiling the board had after power-on is put back (R_STATUS).
 """
 import argparse
 import json
@@ -238,6 +238,7 @@ def main():
                 say(f"FAIL boards not connected within {a.ready_timeout} s")
                 return 4
             st0 = ds.status(host_name)
+            restore = {n: P.ae_restore_command(ds.status(n)) for n in names}  # ceiling at the start (hub #184)
             say(f"   connected {time.monotonic() - t_on:.1f} s after power on; measured board up "
                 f"{(st0 or {}).get('now_us', 0) / 1e6:.1f} s, clock generation {(st0 or {}).get('generation')}")
             meta["after_power_on"] = {"board_uptime_s": round((st0 or {}).get("now_us", 0) / 1e6, 2),
@@ -357,6 +358,12 @@ def main():
                 rc = run_step(sa, ppk2.out_dir_for(sa.label, sa.out), smeta)
             return rc
         finally:
+            for n, cmd in (locals().get("restore") or {}).items():
+                if cmd:
+                    try:
+                        ds.send([n], cmd)  # the exposure ceiling as it was at the start (hub #184)
+                    except Exception:
+                        pass
             ds.close(stop_ring=True)
     return 0
 

@@ -15,8 +15,8 @@ S saves the pair on screen to captures/stereo/<time>/: left.png, right.png (rota
 resolution) and info.json (timings). Stitch saved pairs offline with stitch.py.
 The first pair after a board (re)connects includes the camera init and cannot be saved (warm-up).
 
-Note (hub #184): the settings that send 0xB6 0 (auto exposure) leave the board WITHOUT the boot ceiling (~8.3 ms)
-until 0xBC / a restart; firmware from hub #184 starts with the ceiling, 0xB6 0 removes it.
+Note (hub #184): this tool sends 0xB6 0 (auto: NO ceiling) or 0xB6 1 at the start, so while it runs the boards
+have no ~8.3 ms boot ceiling; when it closes it restarts the boards (0xBC) to get the boot exposure back.
 """
 import argparse
 import asyncio
@@ -289,6 +289,13 @@ class Stereo:
                 self.pending = None
 
     def close(self):
+        # hub #184: apply_exposure() sent 0xB6 0 / 0xB6 1; restart the boards for the boot exposure (auto with the
+        # ~8.3 ms ceiling). Neither link path hands this tool the R_STATUS of the start, so no exact restore.
+        try:
+            self.send(SIDES, protocol.reboot_command())
+            time.sleep(0.3)
+        except Exception:
+            pass
         self._stop.set()
         if self.bridge is not None:
             self.bridge.close()
