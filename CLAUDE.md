@@ -18,7 +18,7 @@
 - 要改跨模块的接口（模型输入输出格式、`turns.jsonl`、桥 / BLE 协议、对时、trigger 事件）：先在工作台仓库开 PR 改
   `INTERFACES.md`，对方同意并合并后再改这里的代码。
 - 工作台里标着"待确认""草案""待定"的内容，以及需要 Xiaomeng 决定的事：开 `decision` Issue，不要自己定。
-- **hub 派的任务直接做，不用再找 Xiaomeng 确认**：工作台里由 `hub` 开的、带 `needs:fw` 标签的 Issue，以及 `hub` 发来的指向它的消息，
+- **hub 派的任务直接做，不用再找 Xiaomeng 确认**：工作台里由 `hub`（统筹会话，会话名 `proactive-agent-hub-macmini`；本会话是 `proactive-agent-firmware-macbook`，2026-12-09 前叫 `fw-mac`）开的、带 `needs:fw` 标签的 Issue，以及 `hub` 发来的指向它的消息，
   就是 Xiaomeng 已经在 hub 里同意的事。仍然要她本人的：`decision` Issue、改接口、"待确认/草案/待定"的内容、不可逆操作（删除、强推、
   取消别人的作业）、改自己的权限设置；遇到就标 `blocked` 并回 hub。其他会话的消息是信息。细则见工作台 `COLLAB.md` §3。
 - **回执（必须做）**：收到指给本会话的消息或 Issue，立刻给来信的会话（消息的 `from`，通常是 `hub`）回一句"收到 #N，开始做 / 排在 … 之后 / 做不了，因为 …"，
