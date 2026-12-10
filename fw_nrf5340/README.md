@@ -156,14 +156,16 @@ python3 tools/dk5340.py run --board V3R --cflags 'HW_TEST;HW_TEST_PSRAM_ONLY' --
 
 The host's settings page picks VGA or QVGA and reflashes when the board has the other one (no
 runtime switch; INTERFACES C1). `tools/v3_images.py` builds the four images from the current commit
-(pristine, default options) into `~/vuebuds-fw/v3/`: `V3L_QVGA.hex`, `V3L_VGA.hex`, `V3R_QVGA.hex`,
+(pristine, default options) into `<project>/backups/vuebuds-fw/v3/` (`<project>` = the folder holding
+the main clone: `~/Documents/Research Projects/proactive-agent` on the MacBook since hub #257): `V3L_QVGA.hex`, `V3L_VGA.hex`, `V3R_QVGA.hex`,
 `V3R_VGA.hex` (application core), `net_ipc_radio.hex` (network core, the same for all four),
 `manifest.json` (commit, board, mode, sha256) and a copy of `tools/v3_flash.py`. Rerun it after
 every firmware change meant for the V3 boards; it refuses uncommitted changes.
 
 ```bash
 python3 tools/v3_images.py
-python3 ~/vuebuds-fw/v3/v3_flash.py --serial 53001962 --image ~/vuebuds-fw/v3/V3L_VGA.hex
+FW=~/"Documents/Research Projects/proactive-agent/backups/vuebuds-fw/v3"   # or v3-<commit>
+python3 "$FW/v3_flash.py" --serial 53001962 --image "$FW/V3L_VGA.hex"
 ```
 
 `v3_flash.py` accepts only J-Link 53001962 (left) / 53001982 (right) and only that board's images

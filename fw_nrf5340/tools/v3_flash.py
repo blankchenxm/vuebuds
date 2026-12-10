@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """Flash one V3 board (balsamic3) with a prebuilt application-core image, no prompts (hub #104).
 
-  python3 v3_flash.py --serial 53001962 --image ~/vuebuds-fw/v3/V3L_VGA.hex
+  python3 v3_flash.py --serial 53001962 --image "$FW/V3L_VGA.hex"
+  # FW = ~/Documents/Research Projects/proactive-agent/backups/vuebuds-fw/v3 (or v3-<commit>), hub #257
 
 For the sw-mac settings page: camera.flash.command =
-  python3 ~/vuebuds-fw/v3/v3_flash.py --serial {serial} --image {image}
+  python3 "$FW/v3_flash.py" --serial {serial} --image {image}
 
 - Only the two V3 J-Links are accepted (53001962, 53001982). Anything else (the bridge, a DK) is
   refused before anything is touched. Which board a J-Link is plugged into is read from the chip

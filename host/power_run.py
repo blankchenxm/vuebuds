@@ -14,8 +14,9 @@ direct connection since hub #134):
   python power_run.py --label M3 --setting ring-fetch --fetch-every 10
   python power_run.py --label M4a --setting ring --period 2000
   python power_run.py --label M4b --setting timed --period 2000
-  python power_run.py --label N1 --setting ring --image ~/vuebuds-fw/v3/<128 MHz image>.hex
-  python power_run.py --label M7-M2 --setting ring --period 500 --image ~/vuebuds-fw/v3/V3L_QVGA.hex
+  python power_run.py --label N1 --setting ring --image "$FW/<128 MHz image>.hex"
+  python power_run.py --label M7-M2 --setting ring --period 500 --image "$FW/V3L_QVGA.hex"
+    (FW = ~/Documents/Research Projects/proactive-agent/backups/vuebuds-fw/v3, hub #257)
   python power_run.py --label resistor --no-bridge --seconds 10           # PPK2 only (no board)
 
 Wiring (ppk2.py SAFETY): PPK2 VOUT -> BT1 +, GND -> BT1 - of the measured board (--measured, default

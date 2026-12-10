@@ -3,6 +3,23 @@
 每个阶段(每个合并进 `main` 的 PR)在这里追加一条,**最新的在最上面**。格式见 `CLAUDE.md` 的"开发日志"一节。
 设计和 TODO 见 Obsidian 笔记 `Vuebuds Hm0360迁移对比.md`。
 
+## 2026-12-09 · 文件夹整理后改路径：工作台 clone、烧录包目录（PR #85，hub #257）
+
+- **阶段**：工具 / 文档
+- **改了什么**：
+  - `CLAUDE.md`：工作台 clone 的路径改成 `~/Documents/Research Projects/proactive-agent/proactive-av-agent-hub`（Xiaomeng 12-09 在 fw-mac 会话里说"改 CLAUDE.md 里工作台的路径"）。
+  - `fw_nrf5340/tools/v3_images.py`：`--out` 的默认值从 `~/vuebuds-fw/v3` 改成 `<project>/backups/vuebuds-fw/v3`。`<project>` 是主 clone 的上一级，用 `git rev-parse --git-common-dir` 找，在 worktree 里跑也对。`manifest.json` 里的 `flash_command` 给路径加了引号，因为新路径有空格。
+  - `fw_nrf5340/tools/v3_flash.py`、`host/power_run.py`、`fw_nrf5340/README.md`：用法说明里的 `~/vuebuds-fw/v3/…` 改成 `"$FW/…"`，并写明 `FW` 是新位置。
+- **为什么**：hub #257 把 MacBook 上这个项目的东西收进了 `proactive-agent/`，`~/vuebuds-fw` 挪到了 `proactive-agent/backups/vuebuds-fw`。原位置现在只剩一个过渡链接，等这个 PR 和软件那边的 PR 都合并后再谈删。
+- **和原来行为的差别**：只有 `v3_images.py` 不带 `--out` 时输出到新目录，`manifest.json` 的 `flash_command` 多了引号。没有改固件。
+- **验证**（不连板子）：
+  - `default_out()` 在 worktree 里解析成 `…/proactive-agent/backups/vuebuds-fw/v3`，目录存在；
+  - 三个脚本 `py_compile` 通过，`v3_images.py --help` 正常；
+  - 整理后的编译检查：主 clone 在新位置编 V3L VGA（`--cflags REORG_CHECK=1`，新构建目录）成功，app 183592 B / 1 MB，net 170052 B / 256 KB。
+- **遗留 / 下一步**：
+  - 整理前留下的 84 个 `build_*` 不能直接用。`dk5340.py --pristine` 清不掉它们：west 按 CMakeCache 里旧的 `~/.cache/vuebuds-src/aac2c9fe/...` 去清，那个路径已经没了，结果报"CMakeCache 目录不一致"。要么删掉对应的 `build_*` 再编，要么换一个构建目录名。
+  - 软件那边 `config/default.yaml` 的烧录路径由 sw-mac 的 PR 改。
+
 ## 2026-12-06 · v3_flash.py 的进度提示按认出的板子写（PR #83，hub #195）
 
 - **阶段**：工具 / 修 bug

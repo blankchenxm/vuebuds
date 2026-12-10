@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Build the four V3 images (V3L / V3R x QVGA / VGA) from one commit into a fixed folder (hub #104).
 
-  python3 tools/v3_images.py                 # -> ~/vuebuds-fw/v3/
+  python3 tools/v3_images.py                 # -> <project>/backups/vuebuds-fw/v3/
+                                             #    (<project> = the folder holding the main vuebuds clone,
+                                             #    ~/Documents/Research Projects/proactive-agent on the MacBook, hub #257)
   python3 tools/v3_images.py --out DIR
 
 Writes V3L_QVGA.hex, V3L_VGA.hex, V3R_QVGA.hex, V3R_VGA.hex (application core), net_ipc_radio.hex
@@ -26,6 +28,12 @@ REPO = FW.parent
 VARIANTS = [("V3L", "QVGA"), ("V3L", "VGA"), ("V3R", "QVGA"), ("V3R", "VGA")]
 
 
+def default_out():
+    """<project>/backups/vuebuds-fw/v3, <project> = parent of the main clone (also right from a git worktree)."""
+    common = pathlib.Path(git("rev-parse", "--path-format=absolute", "--git-common-dir"))
+    return common.parent.parent / "backups" / "vuebuds-fw" / "v3"
+
+
 def git(*args):
     return subprocess.run(["git", "-C", str(REPO), *args], capture_output=True, text=True, check=True).stdout.strip()
 
@@ -36,7 +44,7 @@ def sha256(p):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("--out", default=str(pathlib.Path.home() / "vuebuds-fw" / "v3"))
+    ap.add_argument("--out", default=None, help="default: <project>/backups/vuebuds-fw/v3")
     ap.add_argument("--allow-dirty", action="store_true", help="for trying the script only; the manifest says so")
     a = ap.parse_args()
 
@@ -45,7 +53,7 @@ def main():
     if dirty and not a.allow_dirty:
         sys.exit(f"uncommitted changes, commit first:\n{dirty}")
     commit = git("rev-parse", "--short=7", "HEAD")
-    out = pathlib.Path(a.out).expanduser()
+    out = pathlib.Path(a.out).expanduser() if a.out else default_out()
     out.mkdir(parents=True, exist_ok=True)
 
     images, net = [], None
@@ -72,7 +80,7 @@ def main():
         "built": datetime.datetime.now().isoformat(timespec="seconds"),
         "options": "default: JPEG / ring as in main, app core 64 MHz, PSRAM quad 48 MHz on V3, no RING_EARLY_ARM",
         "boards": {"V3L": "53001962", "V3R": "53001982"},
-        "flash_command": f"python3 {out / 'v3_flash.py'} --serial {{serial}} --image {{image}}",
+        "flash_command": f'python3 "{out / "v3_flash.py"}" --serial {{serial}} --image {{image}}',  # quoted: path has spaces
         "images": images,
         "network_core": {"file": "net_ipc_radio.hex", "sha256": net, "note": "same for all four; v3_flash.py uses it "
                          "only after a recover"},
