@@ -8,7 +8,7 @@
 ## 工作台（跨模块协作）
 
 这个仓库是 Proactive A-V agent 的 固件（fw） 模块。系统主线、模块之间的接口、整体进度在工作台仓库
-`blankchenxm/proactive-av-agent-hub`，本机(MacBook)的 clone 在 `~/Documents/Research Projects/trigger A-V agent/proactive-av-agent-hub`。本会话的名字是 `fw-mac`
+`blankchenxm/proactive-av-agent-hub`，本机(MacBook)的 clone 在 `~/Documents/Research Projects/proactive-agent/proactive-av-agent-hub`(2026-12-09 hub #257 整理后;本项目的仓库、worktree、备份都在 `proactive-agent/` 下)。本会话的名字是 `fw-mac`
 (2026-11-18 从 Windows 的 `fw-win` 搬过来,hub #14;两块 5340 DK 和桥插在这台 Mac 上)。
 
 - 开工前：在工作台仓库 `git pull`，读 `STATUS.md` 里本模块的部分；
