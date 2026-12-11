@@ -3,7 +3,7 @@
 每个阶段(每个合并进 `main` 的 PR)在这里追加一条,**最新的在最上面**。格式见 `CLAUDE.md` 的"开发日志"一节。
 设计和 TODO 见 Obsidian 笔记 `Vuebuds Hm0360迁移对比.md`。
 
-## 2026-12-10 · 桥当 USB 网卡的试验镜像，直连测速可以不发 0xBC（PR #87，hub #268）
+## 2026-12-10 · 桥当 USB 网卡的试验镜像，直连和经桥测速可以不发 0xBC（PR #87，hub #268）
 
 - **阶段**：工具 / 实验准备（只编译，没有烧录）
 - **改了什么**：
@@ -16,11 +16,16 @@
     - `README.md` 写了第二天的步骤、用哪块 DK、怎么备份和恢复。
   - `host/usbnet_speed.py`：Mac 上测上传、下载和回显往返（只用标准库）。
   - `host/direct_test.py`：`speed` / `rtt` 加 `--no-reboot`，断开时不发 `0xBC`。默认行为不变。
+  - `host/ble_bench.py`（12-11 加）：
+    - `--no-reboot`：经桥测完断开时不发 `0xBC`；
+    - `--no-reset`：不用 J-Link 复位、不开 RTT，用于戴着、没接 J-Link 的板子；
+    - 新增一行"notifications … KB/s"，按收到的全部通知字节算速度。VGA 原图一帧约 300 KB，慢的一边 30 s 内可能一帧都收不完，原来按整帧算会得 0。CSV 末尾加 `notify_kb_per_s` 列。
+    - 默认行为不变。
 - **为什么**：hub #268。Xiaomeng 要用数据定两件事：以后的耳夹还要不要桥；桥能不能做成手机和电脑都能用的 U 盘式。iPhone 应用打不开普通 USB 串口，所以先试"桥当网卡"。直连对比时现场配置不发 `0xBC`。
-- **和原来行为的差别**：相机固件和桥固件都没改。`direct_test.py` 只有加了 `--no-reboot` 才不同。
+- **和原来行为的差别**：相机固件和桥固件都没改。`direct_test.py`、`ble_bench.py` 只有加了新选项才不同；`ble_bench.py` 多打印一行速度，CSV 多一列。
 - **验证**：
   - 两份镜像都编译通过，0 个警告。ECM 版 flash 135272 B、RAM 115632 B；NCM 版 136364 B、116768 B。`.config` 里分别是 `USBD_CDC_ECM_CLASS=y` / `USBD_CDC_NCM_CLASS=y`。
-  - 两个脚本 `py_compile` 通过。
+  - 三个脚本 `py_compile` 通过；`ble_bench.report()` 用假数据跑过一遍，输出和 CSV 列都对。
   - **没有上板**，第二天 Xiaomeng 在场时再测。
 - **遗留 / 下一步**：
   - 必须用 `--no-sysbuild` 编：在 sysbuild 下 `-DDTC_OVERLAY_FILE` 传不到应用，USB 类会被悄悄去掉，第一次编出来就是这样。
