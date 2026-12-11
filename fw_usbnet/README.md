@@ -105,6 +105,14 @@ Notes:
 
 **After the tests:** restore the DK (above). Never connect a V3 board in this experiment.
 
+## Results (2026-12-11, HM0360B DK, hub #268)
+
+- Mac (macOS 26.6): the adapter appears by itself ("vuebuds usbnet test") and gets 192.168.7.10 from the board.
+- ECM: Mac 387 KB/s down / 441 up, echo 2.05 ms; iPhone (Safari page) 389-397 down / 450-453 up,
+  but **after the phone was locked for 1 minute the link was dead** until the cable was replugged (the board kept running).
+- NCM: iPhone 365-371 down / 428-436 up and **still working after a 1-minute lock**; Mac 364 down / 422 up, echo 2.1 ms.
+- So for an iPhone use NCM.
+
 ## What this does not answer
 
 - Speed with Bluetooth running at the same time on the same chip. The real bridge is a BLE

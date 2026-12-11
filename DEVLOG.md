@@ -3,7 +3,7 @@
 每个阶段(每个合并进 `main` 的 PR)在这里追加一条,**最新的在最上面**。格式见 `CLAUDE.md` 的"开发日志"一节。
 设计和 TODO 见 Obsidian 笔记 `Vuebuds Hm0360迁移对比.md`。
 
-## 2026-12-10 · 桥当 USB 网卡的试验镜像，直连和经桥测速可以不发 0xBC（PR #87，hub #268）
+## 2026-12-11 · 桥当 USB 网卡：Mac、iPhone 都认，iPhone 要用 NCM；直连和经桥测速可以不发 0xBC（PR #87，hub #268）
 
 - **阶段**：工具 / 实验准备（只编译，没有烧录）
 - **改了什么**：
@@ -17,7 +17,7 @@
   - `host/usbnet_speed.py`：Mac 上测上传、下载和回显往返（只用标准库）。
   - `host/direct_test.py`：`speed` / `rtt` 加 `--no-reboot`，断开时不发 `0xBC`。默认行为不变。
   - `host/ble_bench.py`（12-11 加）：
-    - `--no-reboot`：经桥测完断开时不发 `0xBC`；
+    - `--no-reboot`：经桥测完不发 `0xBC`，并让桥放开所有板子（和 `bridge.release()` 发同样的字节）。只断开的话，桥会马上把板子连回去，12-11 实测遇到过；
     - `--no-reset`：不用 J-Link 复位、不开 RTT，用于戴着、没接 J-Link 的板子；
     - 新增一行"notifications … KB/s"，按收到的全部通知字节算速度。VGA 原图一帧约 300 KB，慢的一边 30 s 内可能一帧都收不完，原来按整帧算会得 0。CSV 末尾加 `notify_kb_per_s` 列。
     - 默认行为不变。
@@ -26,10 +26,23 @@
 - **验证**：
   - 两份镜像都编译通过，0 个警告。ECM 版 flash 135272 B、RAM 115632 B；NCM 版 136364 B、116768 B。`.config` 里分别是 `USBD_CDC_ECM_CLASS=y` / `USBD_CDC_NCM_CLASS=y`。
   - 三个脚本 `py_compile` 通过；`ble_bench.report()` 用假数据跑过一遍，输出和 CSV 列都对。
-  - **没有上板**，第二天 Xiaomeng 在场时再测。
+  - **12-11 上板**（HM0360B 5340 DK，J-Link 1050017384，Xiaomeng 在场并说开始）：
+    - Mac（macOS 26.6）：插上 nRF5340 USB 口后自动出现网卡"vuebuds usbnet test"（en8），DHCP 拿到 192.168.7.10，不用手动设置。
+
+      | 镜像 | 设备 | 下载 KB/s | 上传 KB/s | TCP 回显往返 | iPhone 锁屏 1 分钟 |
+      |---|---|---|---|---|---|
+      | ECM | Mac | 387（TCP）/ 386（HTTP） | 441（TCP）/ 438（HTTP） | 2.05 ms | — |
+      | ECM | iPhone，Safari 页面 | 389–397 | 450–453 | — | **断了**，拔插线后恢复；板子没重启 |
+      | NCM | iPhone，Safari 页面 | 365–371 | 428–436 | — | **没断**，板子运行时间接着涨 |
+      | NCM | Mac | 364（TCP）/ 362（HTTP） | 422（TCP）/ 420（HTTP） | 2.1 ms | — |
+
+      Mac 的数是 `usbnet_speed.py` 跑 3 遍，3 遍几乎一样；iPhone 的数是 Xiaomeng 从页面上读的。
+    - iPhone 是 USB-C，用 USB-C 转 micro-USB 线接 DK 的 nRF5340 USB 口，J-Link 口插着 Mac 供电。"设置"里出现了"以太网"。
+    - 测完把 DK 恢复成测试前的备份（`backups/vuebuds-fw/backup/2026-12-11-dk5340b/`）：应用核 flash、UICR、网络核 flash 读回来和备份逐字节相同，开机后又以 `mustard` 广播。
+    - `ble_bench.py --no-reset --no-reboot` 经桥 8 遍（桌上 / 戴着）、`direct_test.py --no-reboot` 直连 22 遍都跑通，数在 hub #268。最后改的"让桥放开板子"这一步，因为桥的 USB 线已经拔掉，没能在板上再跑；改前每次手动调用 `bridge.release()`，和它发同样的字节。
 - **遗留 / 下一步**：
   - 必须用 `--no-sysbuild` 编：在 sysbuild 下 `-DDTC_OVERLAY_FILE` 传不到应用，USB 类会被悄悄去掉，第一次编出来就是这样。
-  - macOS / iOS 认不认 ECM、NCM，没验证。
+  - iPhone 上 ECM 锁屏后会断，以后做桥用 NCM。更长时间的锁屏（USB 限制模式，1 小时以上）没测。
   - 这个实验不回答"同一颗芯片同时跑蓝牙时 USB 网卡有多快"。
 
 ## 2026-12-09 · 文件夹整理后改路径：工作台 clone、烧录包目录（PR #85，hub #257）

@@ -98,9 +98,13 @@ async def stream_bridge(addresses: list[str], duration: float, interval_ms: floa
         br.write((1 << n) - 1, bytes([protocol.CMD_STREAM_START]))
         await asyncio.sleep(duration)
         links = [bridge.Link(**vars(l)) for l in br.links[:n]]
-        # reboot: 0xBC first, no stream left running for the next tool; without it the board stops streaming
-        # on the disconnect (hub #124) and keeps its ring and clock
-        br.disconnect((1 << n) - 1, reboot=reboot)
+        if reboot:  # 0xBC first: no stream left running for the next tool
+            br.disconnect((1 << n) - 1)
+        else:
+            # no 0xBC: the board stops streaming on the disconnect (hub #124) and keeps its ring and clock.
+            # Configure with no boards (as bridge.release()): after a plain X the bridge connects again
+            # (seen 2026-12-11, hub #268), and a direct tool could not reach the boards.
+            br.configure([], interval_ms)
         time.sleep(0.2)
     return t0, links, arrivals, frames, asms
 
