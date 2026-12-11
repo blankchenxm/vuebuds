@@ -1,0 +1,7 @@
+/* CDC-NCM network adapter. */
+/ {
+	usbnet_eth0: usbnet_eth0 {
+		compatible = "zephyr,cdc-ncm-ethernet";
+		remote-mac-address = "02005E005301";
+	};
+};

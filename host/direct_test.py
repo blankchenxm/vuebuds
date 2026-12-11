@@ -8,6 +8,7 @@ either 0xB1 or 0xB2).
   python direct_test.py scan --save v3-left        # exactly one board on: store its UUID as v3-left
   python direct_test.py speed --board v3-left [--duration 30] [--pictures 10] [--label T1]
   python direct_test.py speed --board v3-left v3-right --label T3      # both at once
+  python direct_test.py speed --board v3-left v3-right --pictures 0 --no-reboot   # stream only, no 0xBC (hub #268)
   python direct_test.py rtt --board v3-left [v3-right] --count 300 --state one|two|two+xm3
 
 speed: (1) 0xB1 stream for --duration s: KB/s of notification payload per board, from the first
@@ -172,9 +173,13 @@ async def connect_all(names):
     return links, list(mtus)
 
 
-async def close_all(links, reboot: bool = True):
+REBOOT = True  # --no-reboot: disconnect without 0xBC (boards keep running, hub #268)
+
+
+async def close_all(links, reboot: bool | None = None):
+    reboot = REBOOT if reboot is None else reboot
     await asyncio.gather(*(l.close(reboot) for l in links), return_exceptions=True)
-    await asyncio.sleep(3.0)  # the boards reboot (0xBC) and advertise again
+    await asyncio.sleep(3.0 if reboot else 1.0)  # after 0xBC the boards reboot and advertise again
 
 
 def bursts(times, gap_s=0.002):
@@ -404,12 +409,14 @@ def main():
     p.add_argument("--quality", type=int, default=85)
     p.add_argument("--skip-stream", action="store_true")
     p.add_argument("--label", default="speed")
+    p.add_argument("--no-reboot", action="store_true", help="disconnect without sending 0xBC")
     p = sub.add_parser("rtt")
     p.add_argument("--board", nargs="+", choices=sorted(SIDE), required=True)
     p.add_argument("--count", type=int, default=300)
     p.add_argument("--gap-ms", type=float, default=30.0, help="pause after each reply")
     p.add_argument("--state", choices=["one", "two", "two+xm3"], required=True)
     p.add_argument("--label", default="rtt")
+    p.add_argument("--no-reboot", action="store_true", help="disconnect without sending 0xBC")
     a = ap.parse_args()
 
     if a.cmd == "scan":
@@ -427,6 +434,8 @@ def main():
             print(f"{a.save} = {known[a.save]} -> {protocol.LOCAL_BOARDS.name}")
         return
 
+    global REBOOT
+    REBOOT = not a.no_reboot
     stamp = f"{datetime.datetime.now():%Y%m%d-%H%M%S}"
     out = HERE / "logs" / "direct" / f"{stamp}-{a.label}"
     out.mkdir(parents=True, exist_ok=True)

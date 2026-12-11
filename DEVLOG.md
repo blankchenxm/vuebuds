@@ -3,6 +3,30 @@
 每个阶段(每个合并进 `main` 的 PR)在这里追加一条,**最新的在最上面**。格式见 `CLAUDE.md` 的"开发日志"一节。
 设计和 TODO 见 Obsidian 笔记 `Vuebuds Hm0360迁移对比.md`。
 
+## 2026-12-10 · 桥当 USB 网卡的试验镜像，直连测速可以不发 0xBC（PR #?，hub #268）
+
+- **阶段**：工具 / 实验准备（只编译，没有烧录）
+- **改了什么**：
+  - 新目录 `fw_usbnet/`（nRF5340 DK 应用核，NCS v3.2.1 新 USB 栈）：
+    - DK 的 nRF5340 USB 口报自己是 USB 网卡，`usbnet_ecm.overlay` 是 CDC-ECM，`usbnet_ncm.overlay` 是 CDC-NCM；
+    - 固定地址 192.168.7.1/24，带 DHCPv4 服务（地址池从 .10 开始）；
+    - 网页 `/`：浏览器测速，下载 `/dl?kb=N`、上传 `POST /ul`，计数 `/stat`；
+    - TCP 回显 7、吞吐 9（只收）、发送 19（只发）；
+    - 日志走 J-Link 虚拟串口。
+    - `README.md` 写了第二天的步骤、用哪块 DK、怎么备份和恢复。
+  - `host/usbnet_speed.py`：Mac 上测上传、下载和回显往返（只用标准库）。
+  - `host/direct_test.py`：`speed` / `rtt` 加 `--no-reboot`，断开时不发 `0xBC`。默认行为不变。
+- **为什么**：hub #268。Xiaomeng 要用数据定两件事：以后的耳夹还要不要桥；桥能不能做成手机和电脑都能用的 U 盘式。iPhone 应用打不开普通 USB 串口，所以先试"桥当网卡"。直连对比时现场配置不发 `0xBC`。
+- **和原来行为的差别**：相机固件和桥固件都没改。`direct_test.py` 只有加了 `--no-reboot` 才不同。
+- **验证**：
+  - 两份镜像都编译通过，0 个警告。ECM 版 flash 135272 B、RAM 115632 B；NCM 版 136364 B、116768 B。`.config` 里分别是 `USBD_CDC_ECM_CLASS=y` / `USBD_CDC_NCM_CLASS=y`。
+  - 两个脚本 `py_compile` 通过。
+  - **没有上板**，第二天 Xiaomeng 在场时再测。
+- **遗留 / 下一步**：
+  - 必须用 `--no-sysbuild` 编：在 sysbuild 下 `-DDTC_OVERLAY_FILE` 传不到应用，USB 类会被悄悄去掉，第一次编出来就是这样。
+  - macOS / iOS 认不认 ECM、NCM，没验证。
+  - 这个实验不回答"同一颗芯片同时跑蓝牙时 USB 网卡有多快"。
+
 ## 2026-12-09 · 文件夹整理后改路径：工作台 clone、烧录包目录（PR #85，hub #257）
 
 - **阶段**：工具 / 文档
