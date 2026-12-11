@@ -1,0 +1,7 @@
+/* CDC-ECM network adapter (macOS supports ECM natively). */
+/ {
+	usbnet_eth0: usbnet_eth0 {
+		compatible = "zephyr,cdc-ecm-ethernet";
+		remote-mac-address = "02005E005301";
+	};
+};

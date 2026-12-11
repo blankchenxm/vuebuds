@@ -1,0 +1,6 @@
+# Product strings, PID and power for the USB device (Zephyr's sample_usbd helper).
+if USB_DEVICE_STACK_NEXT
+	source "samples/subsys/usb/common/Kconfig.sample_usbd"
+endif
+
+source "Kconfig.zephyr"
