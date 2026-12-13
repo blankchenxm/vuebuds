@@ -1,0 +1,5 @@
+# hub #277: USB device helper of the Zephyr samples (sample_usbd_init_device) for the NCM build.
+if USB_DEVICE_STACK_NEXT
+	source "samples/subsys/usb/common/Kconfig.sample_usbd"
+endif
+source "Kconfig.zephyr"

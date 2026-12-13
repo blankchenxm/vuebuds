@@ -3,6 +3,42 @@
 每个阶段(每个合并进 `main` 的 PR)在这里追加一条,**最新的在最上面**。格式见 `CLAUDE.md` 的"开发日志"一节。
 设计和 TODO 见 Obsidian 笔记 `Vuebuds Hm0360迁移对比.md`。
 
+## 2026-12-12 · 一块 nRF5340 同时当两块 V3 的中心设备和 USB 网卡：Mac、iPhone 上各 60 KB/s、0 丢包（PR #?，hub #277）
+
+- **阶段**：工具 / 实验（给 USB 棒桥 ISP2053 打样前验证）
+- **改了什么**：
+  - `fw_bridge/`：多了一种 nRF5340 DK 的编译方式。默认的 52840 USB 串口版没有改。
+    - `prj_5340_ncm.conf`：新 USB 栈的 CDC-NCM、网络协议栈、和 `prj.conf` 相同的 BLE 主机设置；日志走 UART0。
+    - `ncm.overlay`：NCM 网卡节点。
+    - `sysbuild_5340.conf`、`sysbuild/ipc_radio/prj.conf`：网络核 `ipc_radio`。配成 2 条中心链路、0 条从机链路；不这样配，第二块板连接报 `-12`。
+  - 新文件 `src/net.c`，用 TCP 实现 `usb.h` 的接口：
+    - 板子地址 192.168.7.1，带 DHCP 服务；桥协议走 TCP 5000 端口；
+    - 80 端口有一个测试网页，iPhone 用它测两块板的速度和丢包。
+  - `CMakeLists.txt`：开了 NCM 时编 `net.c`，否则照旧编 `usb.c`。
+  - `Kconfig`：引入 Zephyr 例程的 `Kconfig.sample_usbd`。52840 版因此多了几个不用的 `SAMPLE_USBD_*` 选项（只是配置项，代码没用到）。
+  - `src/central.c/.h`：加 `centralIsReady()`，给测试网页用。
+  - `host/bridge.py`：`--bridge tcp:<ip>:<port>` 走 TCP（`TcpPort`）；串口用法不变。
+  - `fw_bridge/README.md`：加一节，写编译、用法和已知问题。
+  - VueBuds 的原有行为没有改；相机板固件没有改。
+- **为什么**：hub #277。验证一块 nRF5340 能不能同时连两块 V3 耳夹，并通过 USB 网卡把数据交给 Mac 和 iPhone，确认后再画 USB 棒桥的板子。
+- **验证**：
+  - 开发板：HM0360B（1050017384）。测前备份了两个核，测完恢复，用 nrfutil 读回逐字节比对，开机广播 `mustard`。
+  - 两块 V3 照常跑相机程序，没有重新烧。
+  - Mac，`ble_bench.py --bridge tcp:…`，连接间隔 15 ms、2M PHY、MTU 498：
+    - 3 次 30 s：每块 57–60 KB/s，0 丢包；
+    - 10 分钟：左 59、右 58 KB/s，各约 115 帧，0 丢包，没有断线；
+    - 和 12-11 的 52840 桥（56–60 KB/s）一样。
+  - 应用核推流时 CPU 忙 47–49%（64 MHz）。RAM 静态占用 153 KB / 448 KB，网络核 46.5 KB / 64 KB。
+  - iPhone，Safari 测试网页：
+    - 60 s：59.8 + 60.3 = 120 KB/s，0 丢包；
+    - 锁屏 3 分钟后解锁，15 s：60.1 + 61.7 KB/s，0 丢包，板子日志里没有 USB 断开。
+  - 只靠 iPhone 供电：开发板不亮、网页打不开。开发板上还有 J-Link 接口芯片等，所以这个结果不代表 USB 棒。
+- **遗留 / 下一步**：
+  - Mac 上偶尔开机后网卡不通（见 README "Known issues"），复位能好，原因没查。iPhone 上没遇到。
+  - 锁屏只测了 3 分钟，没测 1 小时。
+  - 这个移植版的 `Q` / `T` 对时不对：应用核的 RTC0 不是控制器的钟。
+  - 网络核 CPU 余量没测。
+
 ## 2026-12-11 · 桥当 USB 网卡：Mac、iPhone 都认，iPhone 要用 NCM；直连和经桥测速可以不发 0xBC（PR #87，hub #268）
 
 - **阶段**：工具 / 实验准备（只编译，没有烧录）

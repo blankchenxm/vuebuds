@@ -1,0 +1,7 @@
+/* hub #277: CDC-NCM network adapter on the nRF5340 DK's "nRF5340 USB" connector (no CDC ACM). */
+/ {
+	bridge_eth0: bridge_eth0 {
+		compatible = "zephyr,cdc-ncm-ethernet";
+		remote-mac-address = "02005E005302";
+	};
+};

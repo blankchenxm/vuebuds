@@ -628,3 +628,9 @@ void centralDisconnect(uint8_t mask)
     }
   }
 }
+
+/* hub #277: the browser test page (net.c) waits for both links before it starts the stream. */
+bool centralIsReady(uint8_t slot)
+{
+  return slot < CENTRAL_SLOTS && slots[slot].ready;
+}

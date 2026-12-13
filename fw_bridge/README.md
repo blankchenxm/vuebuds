@@ -70,6 +70,42 @@ to the PC (`N` notification, `E` link event, `S` text, `W` write result) and
 - USB CDC ACM: ~212 KB/s to the PC (Zephyr sends one 64-byte transfer at a time), above what
   the radio delivers.
 
+## nRF5340 + USB network adapter (hub #277, 2026-12-12; test build, not the default)
+
+The same central code on an nRF5340 DK. Here the nRF5340 USB port is a CDC-NCM network adapter, not a serial port.
+This is a test for the USB-stick bridge.
+
+- Build: sysbuild with the `ipc_radio` net core, from `/opt/nordic/ncs/v3.2.1` after `source fw_nrf5340/tools/ncs_env.sh`.
+  `<src>` is a space-free path to `fw_bridge/`:
+  ```
+  west build -p always -b nrf5340dk/nrf5340/cpuapp -d <src>/build_5340_ncm <src> -- \
+    -DSB_CONF_FILE=<src>/sysbuild_5340.conf -Dfw_bridge_CONF_FILE=<src>/prj_5340_ncm.conf \
+    -Dfw_bridge_DTC_OVERLAY_FILE=<src>/ncm.overlay
+  ```
+  Then flash `merged.hex` (app core) and `merged_CPUNET.hex` (net core) with `nrfutil device program`.
+- Net core (`sysbuild/ipc_radio/prj.conf`): 2 central links. `BT_PERIPHERAL=n` and `SDC_PERIPHERAL_COUNT=0` are required.
+  With the default peripheral link, the second board fails with `connect failed to start (-12)`.
+- Network:
+  - The board is 192.168.7.1/24 and runs a DHCP server (the host gets .10).
+  - The bridge protocol is unchanged, carried over TCP port 5000.
+  - On the PC, use `--bridge tcp:192.168.7.1:5000` (`host/bridge.py`), e.g.
+    `ble_bench.py --bridge tcp:192.168.7.1:5000 --board v3-left v3-right --no-reset --no-reboot`.
+- Test page on port 80, for a phone:
+  - `http://192.168.7.1/` has a "Stream both boards" button.
+  - The button fetches `/stream?s=<seconds>&a=<addr>,<addr>`. The bridge connects the boards, sends `0xB1`,
+    streams the usual bridge frames as the response, then releases the boards (no `0xBC`).
+  - The page counts KB/s and lost packets for each slot.
+  - The two V3 addresses are written into the page.
+- Logs go to UART0 (J-Link VCOM, 115200), not RTT.
+- Known issues:
+  - With the RTT console and no debugger attached, the Mac never saw the NCM link come up (3 of 3 resets).
+    With UART logs it came up on 2 of 3 resets.
+  - On a failed boot the host switches the data interface to alternate 1 and back to 0 within 4 ms, and the
+    "connected" notification is never sent. The cause is not known. A reset fixes it.
+  - The iPhone came up the first time.
+  - `Q` / `T` time sync is not valid on this port: `central.c` reads `NRF_RTC0`, which on the 5340 app core is not the
+    controller clock.
+
 ## Known
 
 - RTT shows `udc: Failed to allocate net_buf 4095` while Windows enumerates the port; the port works.
