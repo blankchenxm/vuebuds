@@ -9,4 +9,11 @@ if(USB_TEST)
   target_compile_definitions(app PRIVATE USB_TEST)
 endif()
 
-target_sources(app PRIVATE src/main.c src/usb.c src/usb_test.c src/central.c)
+target_sources(app PRIVATE src/main.c src/usb_test.c src/central.c)
+# hub #277: the nRF5340 build (prj_5340_ncm.conf) talks to the PC over a USB CDC-NCM network adapter.
+if(CONFIG_USBD_CDC_NCM_CLASS)
+  include(${ZEPHYR_BASE}/samples/subsys/usb/common/common.cmake)
+  target_sources(app PRIVATE src/net.c)
+else()
+  target_sources(app PRIVATE src/usb.c)
+endif()

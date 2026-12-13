@@ -20,6 +20,8 @@ Frames (little endian):
                                since the bridge booted: re-sync after it reboots or is re-plugged
       'T'  [command u8][T u64 us]  answer to 'T': the bridge time used (0: no anchor, not sent)
 
+The nRF5340 bridge with a USB CDC-NCM network adapter (hub #277, fw_bridge/prj_5340_ncm.conf) speaks the
+same frames over TCP: pass the port as "tcp:192.168.7.1:5000" (NCM_PORT).
 Command line, e.g. stream both boards for 20 s and print per-board rates:
     python bridge.py --boards hm0360-5340 hm0360b-5340 --stream --duration 20
 """
@@ -42,6 +44,49 @@ STATES = {0: "disconnected", 1: "connected", 2: "ready", 3: "updated"}
 DEFAULT_INTERVAL_MS = 15.0
 
 
+NCM_PORT = "tcp:192.168.7.1:5000"  # hub #277: the nRF5340 bridge as a USB network adapter
+
+
+class TcpPort:
+    """The few pyserial calls the bridge code uses, over a TCP connection (port "tcp:host:port")."""
+
+    def __init__(self, spec: str, timeout: float = 0.1):
+        import socket
+        _, host, port = spec.split(":")
+        self._s = socket.create_connection((host, int(port)), timeout=5.0)
+        self._s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        self._s.settimeout(timeout)
+        self.dtr = True  # nothing to do: "open" = connected
+
+    in_waiting = 0  # read() returns whatever has arrived, up to 64 KB
+
+    def read(self, n: int = 1) -> bytes:
+        import socket
+        try:
+            data = self._s.recv(max(n, 65536))
+        except socket.timeout:
+            return b""
+        if not data:
+            raise ConnectionError("bridge closed the TCP connection")
+        return data
+
+    def write(self, data: bytes):
+        self._s.sendall(data)
+
+    def close(self):
+        self._s.close()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.close()
+
+
+def open_port(port: str, timeout: float):
+    return TcpPort(port, timeout) if port.startswith("tcp:") else serial.Serial(port, timeout=timeout)
+
+
 def find_port() -> str:
     for p in list_ports.comports():
         if p.vid == ZEPHYR_VID:
@@ -56,7 +101,7 @@ def release(port: Optional[str] = None) -> bool:
         port = port or find_port()
     except RuntimeError:
         return False
-    with serial.Serial(port, timeout=0.5) as ser:
+    with open_port(port, 0.5) as ser:
         ser.dtr = True
         ser.write(SYNC + b"C" + struct.pack("<HBB", 3, 0, 0)[:2] + struct.pack("<HB", 12, 0))
         time.sleep(0.5)
@@ -94,7 +139,7 @@ class Bridge:
         self.write_results: list[tuple[float, int, int]] = []  # (time, slot, err)
         self._time_wait: dict = {}  # token -> Event, then (bridge_us, ok)
         self.timed: list[tuple[float, int, int]] = []  # 'T' answers: (time.monotonic(), command, T us)
-        self._ser = serial.Serial(self.port, timeout=0.1)
+        self._ser = open_port(self.port, 0.1)
         self._ser.dtr = True
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self._reader, daemon=True)
