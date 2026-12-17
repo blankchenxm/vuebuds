@@ -1,0 +1,7 @@
+description: |
+  HM0360 on an 8-bit parallel (DVP) port, configured from vuebuds' own register tables
+  (fw/sensors/hm0360). A thin video endpoint for the Alif CPI driver: no reset / sleep pins.
+
+compatible: "vuebuds,hm0360-dvp"
+
+include: i2c-device.yaml
