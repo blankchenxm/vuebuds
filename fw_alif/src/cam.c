@@ -288,7 +288,12 @@ int camRun(const cam_run_t *run, cam_result_t *res)
 		LOG_ERR("set_format %ux%u failed (%d)", w, h, err);
 		return res->status = err;
 	}
-	for (int i = 0; i < NBUF; i++) {
+	/* hub #300 R2: queue only as many buffers as frames still to come, so no capture is in flight when the last
+	 * frame is dequeued: the driver runs out of buffers and stops the CPI between frames. Stopping the CPI
+	 * (CAM_CTRL = 0) in the middle of a capture makes it write a frame of repeated pixels into the buffer it
+	 * filled before, i.e. over the frame just handed to us; that, not the PCLK, was the "> ~2 MHz is bad" limit. */
+	const int nq = MIN(NBUF, (int)run->frames);
+	for (int i = 0; i < nq; i++) {
 		bufs[i]->bytesused = 0;
 		video_enqueue(vdev, VIDEO_EP_OUT, bufs[i]);
 	}
@@ -332,8 +337,8 @@ int camRun(const cam_run_t *run, cam_result_t *res)
 			last_w = w;
 			last_h = h;
 			last_ms = k_uptime_get_32();
-		} else {
-			video_enqueue(vdev, VIDEO_EP_OUT, vb);
+		} else if (f + NBUF < run->frames) {
+			video_enqueue(vdev, VIDEO_EP_OUT, vb);  // frames f + 1 .. f + NBUF - 1 already have a buffer
 		}
 	}
 	video_stream_stop(vdev);

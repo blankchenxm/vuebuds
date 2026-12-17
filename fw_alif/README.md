@@ -35,5 +35,10 @@ J-Link RTT search does not find it). JLinkRTTLogger did not find it even with th
   `HE_CAMERA_PIXCLK` (0x43007020) directly; input = SYST_ACLK 160 MHz.
 - The HM0360 needs a reset with MCLK running before it outputs frames; without XSHUTDOWN, `cam.c` uses the
   software reset (0x0103 = 0x00, write only).
-- 8-bit output only correct with Sensor_Core = MCLK / 8 and the gated output timing (PCLK gated by line,
-  no porch, VSYNC mode); error-free up to PCLK 1.82 MHz, rows of one value from 2.22 MHz (not explained).
+- 8-bit output with the gated output timing (PCLK gated by line, no porch, VSYNC mode): byte-exact test pattern
+  from PCLK 1.82 up to 22.86 MHz (XVCLK ÷7, core ÷1). The earlier "bad above ~2 MHz" was not a PCLK limit: when
+  the CPI is stopped (CAM_CTRL = 0) in the middle of a capture it writes a frame of repeated pixels into the buffer
+  it filled before, i.e. over the frame just dequeued. `camRun` now queues only as many buffers as frames still
+  to come, so no capture is in flight when the stream stops (hub #300 R2).
+- Faster PCLK = shorter frame = shorter maximum exposure (AE limit = frame length − 4 lines): pictures get darker
+  unless the frame length is raised. QVGA (Sub2) at core ÷1 needs a longer line than 376 (768 worked).
