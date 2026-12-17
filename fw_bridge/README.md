@@ -103,8 +103,9 @@ This is a test for the USB-stick bridge.
   - On a failed boot the host switches the data interface to alternate 1 and back to 0 within 4 ms, and the
     "connected" notification is never sent. The cause is not known. A reset fixes it.
   - The iPhone came up the first time.
-  - `Q` / `T` time sync is not valid on this port: `central.c` reads `NRF_RTC0`, which on the 5340 app core is not the
-    controller clock.
+  - ~~`Q` / `T` time sync is not valid on this port: `central.c` reads `NRF_RTC0`, which on the 5340 app core is not the
+    controller clock.~~ Fixed for hub #307 D0 (`src/clock_5340.c`: the network core clears the app core's RTC0 through
+    IPC channel 4 when it starts its controller RTC, as the camera boards do). Not yet checked on the board.
 
 ## Known
 

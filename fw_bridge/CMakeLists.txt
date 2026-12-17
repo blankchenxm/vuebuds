@@ -10,6 +10,10 @@ if(USB_TEST)
 endif()
 
 target_sources(app PRIVATE src/main.c src/usb_test.c src/central.c)
+if(CONFIG_SOC_SERIES_NRF53X)
+  # hub #307 D0: application RTC0 = the controller's clock (network core), for the time sync
+  target_sources(app PRIVATE src/clock_5340.c)
+endif()
 # hub #277: the nRF5340 build (prj_5340_ncm.conf) talks to the PC over a USB CDC-NCM network adapter.
 if(CONFIG_USBD_CDC_NCM_CLASS)
   include(${ZEPHYR_BASE}/samples/subsys/usb/common/common.cmake)
