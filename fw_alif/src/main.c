@@ -30,8 +30,8 @@
 LOG_MODULE_REGISTER(main, LOG_LEVEL_INF);
 
 /* XVCLK input is SYST_ACLK 160 MHz (checked against the HM0360 frame period): 160 / 11 = 14.5 MHz MCLK,
- * Sensor_Core = PCLK = MCLK / 8 = 1.82 MHz, the fastest setting with an error-free test pattern (hub #300
- * T3b: 2.22 MHz and up gives rows of one value). */
+ * Sensor_Core = PCLK = MCLK / 8 = 1.82 MHz. Kept as the boot default; since PR #90 the capture is byte-exact up
+ * to 22.86 MHz in spec (÷7, core ÷1) and 40 MHz over spec, see README "PCLK limits" (hub #300 R2). */
 #define MCLK_DIV 11
 
 static bool camOk;
