@@ -3,7 +3,7 @@
 每个阶段(每个合并进 `main` 的 PR)在这里追加一条,**最新的在最上面**。格式见 `CLAUDE.md` 的"开发日志"一节。
 设计和 TODO 见 Obsidian 笔记 `Vuebuds Hm0360迁移对比.md`。
 
-## 2026-12-16 · Alif SK-B1 先行测试：SWD 也能烧，BLE 直连 Mac 约 90 kB/s，HM0360 8 位并口在 PCLK 1.82 MHz 内逐字节正确（PR #?，hub #300）
+## 2026-12-16 · Alif SK-B1 先行测试：SWD 也能烧，BLE 直连 Mac 约 90 kB/s，HM0360 8 位并口在 PCLK 1.82 MHz 内逐字节正确（PR #89，hub #300）
 
 - **阶段**：新硬件评估（Alif Balletto B1，M55-HE）
 - **改了什么**：新目录 `fw_alif/`（不碰 `fw_nrf5340/`、`fw/` 的代码；`fw/sensors/hm0360` 的寄存器表直接编译、不改）
