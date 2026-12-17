@@ -40,5 +40,22 @@ J-Link RTT search does not find it). JLinkRTTLogger did not find it even with th
   the CPI is stopped (CAM_CTRL = 0) in the middle of a capture it writes a frame of repeated pixels into the buffer
   it filled before, i.e. over the frame just dequeued. `camRun` now queues only as many buffers as frames still
   to come, so no capture is in flight when the stream stops (hub #300 R2).
-- Faster PCLK = shorter frame = shorter maximum exposure (AE limit = frame length − 4 lines): pictures get darker
-  unless the frame length is raised. QVGA (Sub2) at core ÷1 needs a longer line than 376 (768 worked).
+- PCLK limits (hub #300 R2 follow-up, 2026-12-17; test pattern byte-compared, real scene compared with the same
+  absolute exposure and gain against 1.82 MHz):
+  - 8-bit PCLK = Sensor_Core = MCLK / core divider (datasheet fig. 6.4; the PLL only feeds MIPI), so PCLK ≤ MCLK.
+    HM0360 MCLK spec 6–24 MHz: **in spec the highest is XVCLK ÷7 = 22.86 MHz** (160 MHz / integer).
+  - Over spec: MCLK 26.67 / 32 / 40 MHz (÷6 / ÷5 / ÷4) give a byte-exact test pattern (30 runs each at 32 and 40,
+    0 errors); 53.3 MHz (÷3) fails in the sensor (also at core ÷2, PCLK 26.67 MHz, which works with MCLK 26.67).
+  - Analog readout needs about 20 µs per line: VGA (line 688) is right up to 32 MHz (21.5 µs) and 11 % dark at
+    40 MHz (17 µs). QVGA (Sub2) at core ÷1 needs ≥ 420 clocks per line (376–400: stripes) and ~20 µs: line 440 at
+    22.86 MHz, 688 at 32 / 40 MHz. Core ÷2 with line 376 is fine.
+  - ES1 (HE clock) makes no difference any more (six settings, 1.82–40 MHz, all exact); Bluetooth throughput is
+    the same with the sensor streaming at 40 MHz (~90 kB/s, 0 lost packets).
+  - Gated output needs 0x309E = 0x02 (gated by line): with 0x01 / 0x05 (by frame, the base table's 0x05) or
+    free-running PCLK, every line gets ~4 extra bytes at 1.82 and 22.86 MHz alike.
+- Auto exposure with 0x309E = 0x02: the sensor does not overlap integration with readout. Frame = (output lines
+  + 36) + integration + 1 lines, and FRAME_LENGTH_LINES is ignored (AE off: FRAME_LENGTH is used, stretched to
+  integration + 4). Integration is in lines and comes in 60 Hz flicker steps (0x203C, default 284 lines, right
+  for ~23 MHz with line 688), capped by MAX_INTG (VGA 512, QVGA 272). So a faster PCLK means a shorter exposure:
+  VGA at 22.86 MHz gets a 12.6× shorter exposure with the default tables (mean 10 vs 64); MAX_INTG 3408 (12 steps) gives the 1.82 MHz
+  brightness back with 118 ms frames in a dim room (303 ms at 1.82 MHz).
