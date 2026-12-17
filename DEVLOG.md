@@ -3,6 +3,48 @@
 每个阶段(每个合并进 `main` 的 PR)在这里追加一条,**最新的在最上面**。格式见 `CLAUDE.md` 的"开发日志"一节。
 设计和 TODO 见 Obsidian 笔记 `Vuebuds Hm0360迁移对比.md`。
 
+## 2026-12-16 · Alif SK-B1 先行测试：SWD 也能烧，BLE 直连 Mac 约 90 kB/s，HM0360 8 位并口在 PCLK 1.82 MHz 内逐字节正确（PR #89，hub #300）
+
+- **阶段**：新硬件评估（Alif Balletto B1，M55-HE）
+- **改了什么**：新目录 `fw_alif/`（不碰 `fw_nrf5340/`、`fw/` 的代码；`fw/sensors/hm0360` 的寄存器表直接编译、不改）
+  - `src/ble.c`、`ble.h`：从 `fw_nrf5340/src/ble.c` 删减而来。同一个 GATT 服务、包格式、帧头 v2，ATT MTU 498，DLE 251；
+    名字 `mustardA`。去掉对时、环形缓存回复、V3 的电源灯；**多了一条**：连上后主动请求 2M PHY（nRF 板交给中心设备决定）。
+  - `src/cam.c`、`cam.h`：开 MCLK（直接写 `HE_CAMERA_PIXCLK` 0x43007020，因为 B1 的时钟驱动不支持这个时钟的 `set_rate`），
+    读 ID，**软件复位**（0x0103 = 0x00，只写不回读），然后依次写 base 表、模式表、8 位输出设置（PLL1CFG core ÷8、
+    0x310F 8 位、门控输出：PCLK 按行门控、行前后沿 0、VSYNC 模式，和 `fw/` 1 位表里的输出设置相同），用 Alif LP-CAM 驱动采集，
+    统计帧数、帧间隔、走 1 测试图逐字节检查。
+  - `src/hm0360_dvp.c`：给 Alif CPI 驱动用的薄视频端点（驱动必须有一个传感器设备，初始化什么都不做）。
+  - `src/main.c`：开机拉低 CAM_ENBUF（P3_2），开蓝牙，T3a + 一次 QVGA 测试图 + 一次 VGA 实景；
+    命令 0xB1 / 0xB0 推流、0xB2 拍一张，调试用 0xE0（跑一次采集并回结果）、0xE1（换 MCLK 分频）、0xE2 / 0xE3（追加寄存器写）、0xE4（CPI 行宽）。
+  - `boards/…rtss_he.overlay`：I2C1 上的 HM0360、LP-CAM 并口 8 位快照模式、去掉 led0（P4_5 = D5）、
+    **打开 `ns` 区域并扩到 768 KB**（视频缓冲放在这里，见下）。
+  - `tools/swd_flash.sh`：只用 SWD 烧（SETOOLS 只生成 ATOC，J-Link 写 MRAM，复位脚复位整片）。
+  - `tools/alif_ble.py`：Mac 端测试工具（`host/protocol.py` 拼帧）：吞吐、拍照、0xE0 系列。
+  - `README.md`：编译、烧录、日志、结论。
+- **和 VueBuds / `fw/` 的行为差异**：
+  - HM0360 用**软件复位**代替 XSHUTDOWN 脉冲（这块板 XSHUTDOWN 没接；不复位时传感器不出帧，见验证）。
+  - 8 位并口 + 门控输出，不是 1 位串行；PCLK 1.82 MHz（MCLK 160 MHz ÷ 11 = 14.5 MHz，Sensor_Core = MCLK ÷ 8）。
+  - BLE 名字 `mustardA`；主动请求 2M PHY；没有对时、环形缓存、M2 命令。
+- **为什么**：hub #300（Xiaomeng 在本会话批准 T1→T4 一口气做完）。
+- **验证**（SK-B1 + UC-806，MacBook 直连）：
+  - T1 / T1b：SE-UART `west flash` 16–19 s；**只用 SWD** 写 MRAM（zephyr.bin @0x80000000 + AppTocPackage.bin @0x801c9200，
+    读回校验通过）、复位脚复位整片后新程序自己启动，全程约 9 s。
+  - T2：Mac 直连，2M PHY、DLE 251、MTU 498、间隔 15 ms（Mac 定）；三次 20 s：86.4 / 94.5 / 88.8 kB/s，0 丢包；
+    一帧 VGA（307,200 B）发 3.4–4.9 s。
+  - T3a：MCLK 开后读到 0x0360。
+  - T3b：走 1 测试图（周期 9 个像素）**整帧逐字节 0 错**：QVGA 在 PCLK 0.74 / 1.18 / 1.54 / 1.82 MHz，VGA 在 1.82 MHz。
+    实景帧间隔（PCLK 1.82 MHz，连续 8 帧取中位数）：QVGA 57.08 ms、VGA 195.25 ms，等于一个传感器帧周期
+    （376 × 276、688 × 516 个时钟 ÷ 1.818 MHz）；数据行读出按寄存器算是 QVGA 49.6 ms、VGA 181.6 ms（V3：91 / 375 ms）。
+  - T4：0xB2 拍一张 VGA，帧头 v2，经 BLE 到 Mac，4.39 s，0 丢包，画面正常。
+- **遗留 / 下一步**：
+  - **PCLK ≥ 2.22 MHz 时每一行变成同一个值**（2.22 / 2.35 / 2.86 MHz 都这样，换 PCLK 极性也一样；1.82 MHz 正常），原因没查清。
+    6 / 12 / 24 MHz 没做到。
+  - 每行第一个字节总是 0（测试图和实景都这样），原因没查。
+  - 测试图模式下快照驱动每两帧才收一帧（实景不会），没查。
+  - 时钟驱动报 HE 时钟 10 MHz，而 CPU 是 160 MHz，没查。
+  - SETOOLS 生成 ATOC 时用的 `app-device-config.json` 是 Ensemble E7（AE722F80F55D5AS）的配置，没动。
+  - `host/viewer.py` 按前缀 `mustard` 找板，会连上 `mustardA`。
+
 ## 2026-12-12 · 一块 nRF5340 同时当两块 V3 的中心设备和 USB 网卡：Mac、iPhone 上各 60 KB/s、0 丢包（PR #88，hub #277）
 
 - **阶段**：工具 / 实验（给 USB 棒桥 ISP2053 打样前验证）

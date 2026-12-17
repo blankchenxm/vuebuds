@@ -1,0 +1,72 @@
+/*
+ * SK-B1 for hub #300. The camera board (UC-806, IO at 1.8 V) is wired straight to J6:
+ * SCL P2_7, SDA P2_6 (I2C1), VSYNC P0_6, HSYNC P2_0, PCLK P2_1, MCLK = LPCAM XVCLK P2_3,
+ * D0-D7 P4_0-P4_7 = the board's pinctrl_lpcam / pinctrl_i2c1 groups.
+ * Not used: the level shifter (CAM_ENBUF P3_2 is held low in main.c), LED0 (P4_5 = D5),
+ * pinctrl_ospi0 (shares P2_1 / P4_1 / P4_2 with the camera).
+ */
+#include <zephyr/dt-bindings/video/video-interfaces.h>
+
+/*
+ * The LP-CAM DMA gets an AXI slave error (BRESP 2) writing ordinary DTCM: bus masters may only write TCM
+ * that the SAU / TGU mark non-secure. Alif's own SK-B1 video sample enables this "ns" region, which also
+ * links the video buffer pool into it (soc/alif/balletto/common/alif_ns.ld); the SAU / TGU are set from
+ * this reg at every boot (hal_alif sau_tcm_ns_setup.c). 768 KB (128 KB TGU blocks) for two VGA buffers.
+ */
+&ns {
+	status = "okay";
+	reg = <0x20040000 DT_SIZE_K(768)>;
+};
+
+/ {
+	aliases {
+		/delete-property/ led0;
+	};
+};
+
+&i2c1 {
+	status = "okay";
+	clock-frequency = <I2C_BITRATE_STANDARD>;
+
+	hm0360: hm0360@24 {
+		compatible = "vuebuds,hm0360-dvp";
+		reg = <0x24>;
+		status = "okay";
+
+		port {
+			hm0360_ep_out: endpoint {
+				bus-type = <VIDEO_BUS_TYPE_PARALLEL>;
+				remote-endpoint-label = "lpcam_ep_in";
+			};
+		};
+	};
+};
+
+&lpcam {
+	status = "okay";
+	cpi-interface = "parallel";
+	data-mode = "8-bit";
+	/* snapshot (binding default): the driver hands a buffer over on the STOP interrupt at frame end and
+	 * restarts on the next one; "continuous" never raises STOP, so no buffer ever completed. */
+	capture-mode = "snapshot";
+	wait-vsync;
+
+	ports {
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		port@0 {
+			reg = <0>;
+			lpcam_ep_in: endpoint {
+				remote-endpoint-label = "hm0360_ep_out";
+			};
+		};
+
+		port@1 {
+			reg = <1>;
+			lpcam_mem_ep_out: endpoint {
+				remote-endpoint-label = "application";
+			};
+		};
+	};
+};
