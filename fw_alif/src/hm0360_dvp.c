@@ -63,6 +63,9 @@ static int dvp_get_caps(const struct device *dev, enum video_endpoint_id ep, str
 
 static int dvp_set_stream(const struct device *dev, bool enable)
 {
+	if (camDvpPassive) {
+		return 0;
+	}
 	return camRegWrite(REG_MODE_SELECT, enable ? MODE_STREAMING : MODE_SLEEP);
 }
 

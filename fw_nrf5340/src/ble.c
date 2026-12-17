@@ -182,7 +182,11 @@ static void connected(struct bt_conn *conn, uint8_t err)
   bt_gatt_exchange_mtu(conn, &mtuParams);  // like nrf_ble_gatt: ask for the largest MTU (498, prj.conf)
   struct bt_conn_info info;
   if (bt_conn_get_info(conn, &info) == 0) {
+#ifdef BLE_CONN_INFO_INTERVAL_UNITS
+    bleConnIntervalUnits = info.le.interval;  // older Zephyr (fw_alif, sdk-alif v2.4.0): 1.25 ms units
+#else
     bleConnIntervalUnits = (uint16_t)(info.le.interval_us / 1250);
+#endif
   }
 #ifdef CONN_INTERVAL_MS
   k_work_reschedule(&intervalWork, K_SECONDS(6));  // after the stack's own update (5 s)

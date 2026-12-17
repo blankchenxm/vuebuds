@@ -40,6 +40,14 @@ int camExtraAdd(uint16_t reg, uint8_t value);
 void camExtraClear(void);
 void camSetCpiWidth(uint16_t width);
 
+/* hub #307: the picture flow (camera_alif.c) shares these. */
+int camConfigure(const cam_run_t *run);  // tables + 8-bit interface, sensor left in standby (MODE_SELECT 0)
+void camMclk(uint32_t div);              // XVCLK = 160 MHz / div; 0 = off
+struct video_buffer *camBuffer(int i);   // the video buffers (allocated once, CONFIG_VIDEO_BUFFER_POOL_NUM_MAX)
+/* true: hm0360_dvp's set_stream does nothing; camera_alif.c owns MODE_SELECT / XSLEEP, and the CPI driver stops
+ * itself after every picture (one buffer queued), which must not put the sensor in standby. */
+extern volatile bool camDvpPassive;
+
 /* Exposure registers after the last frame (frame header v2 fields). */
 void camExposure(uint16_t *integration, uint8_t *again, uint16_t *dgain);
 

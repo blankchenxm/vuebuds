@@ -34,7 +34,7 @@ static const struct device *const clk = DEVICE_DT_GET(DT_CLOCKS_CTLR(DT_NODELABE
 
 #define MAX_W 640
 #define MAX_H 480
-#define NBUF  2
+#define NBUF  CONFIG_VIDEO_BUFFER_POOL_NUM_MAX  // 1 in the picture build (hub #307), 2 with diag.overlay
 
 static struct video_buffer *bufs[NBUF];
 static hm0360_regval_t extra[16];
@@ -170,7 +170,7 @@ static uint8_t coreDivCode(uint8_t div)
 	}
 }
 
-static int configure(const cam_run_t *run)
+int camConfigure(const cam_run_t *run)
 {
 	int err = camRegWrite(HM0360_REG_MODE_SELECT, 0x00);  // sleep while the tables go in
 	err = err ?: applyTable(hm0360_base_init, hm0360_base_init_count);
@@ -257,6 +257,29 @@ static int cmpU32(const void *a, const void *b)
 	return x < y ? -1 : x > y;
 }
 
+volatile bool camDvpPassive;
+
+void camMclk(uint32_t div)
+{
+	sys_write32(div ? (((div & 0x1FF) << 16) | 1u) : (sys_read32(HE_CAMERA_PIXCLK) & ~1u), HE_CAMERA_PIXCLK);
+}
+
+struct video_buffer *camBuffer(int i)
+{
+	if (i < 0 || i >= NBUF) {
+		return NULL;
+	}
+	if (!bufs[i]) {
+		bufs[i] = video_buffer_alloc(MAX_W * MAX_H + 16384, K_NO_WAIT);  // room for wider CPI lines (0xE4)
+		if (!bufs[i]) {
+			LOG_ERR("video buffer %d: out of memory", i);
+		} else {
+			LOG_INF("video buffer %d at %p", i, (void *)bufs[i]->buffer);
+		}
+	}
+	return bufs[i];
+}
+
 int camRun(const cam_run_t *run, cam_result_t *res)
 {
 	memset(res, 0, sizeof(*res));
@@ -267,18 +290,13 @@ int camRun(const cam_run_t *run, cam_result_t *res)
 	}
 
 	for (int i = 0; i < NBUF; i++) {
-		if (!bufs[i]) {
-			bufs[i] = video_buffer_alloc(MAX_W * MAX_H + 16384, K_NO_WAIT);  // room for wider CPI lines (0xE4)
-			if (!bufs[i]) {
-				LOG_ERR("video buffer %d: out of memory", i);
-				return res->status = -ENOMEM;
-			}
-			LOG_INF("video buffer %d at %p", i, (void *)bufs[i]->buffer);
+		if (!camBuffer(i)) {
+			return res->status = -ENOMEM;
 		}
 	}
 	last = NULL;
 	struct video_buffer *lastGood = NULL;
-	int err = configure(run);
+	int err = camConfigure(run);
 	if (err) {
 		return res->status = err;
 	}
@@ -339,6 +357,9 @@ int camRun(const cam_run_t *run, cam_result_t *res)
 			last_ms = k_uptime_get_32();
 		} else if (f + NBUF < run->frames) {
 			video_enqueue(vdev, VIDEO_EP_OUT, vb);  // frames f + 1 .. f + NBUF - 1 already have a buffer
+			if (NBUF == 1) {
+				video_stream_start(vdev);  // one buffer: the driver stopped after the frame (every other frame)
+			}
 		}
 	}
 	video_stream_stop(vdev);
