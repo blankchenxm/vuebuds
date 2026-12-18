@@ -26,7 +26,7 @@ from typing import Callable, Optional
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent / "tools"))
 
 DEVICE_NAME = "mustard"  # prefix: V3 boards add their side, "mustardL" / "mustardR" (INTERFACES C2, hub PR #128)
-SIDE_OF_HOST_NAME = {"v3-left": "L", "v3-right": "R"}
+SIDE_OF_HOST_NAME = {"v3-left": "L", "v3-right": "R", "alif-left": "L", "alif-right": "R"}
 
 
 def name_side(name):
@@ -87,6 +87,12 @@ BOARDS = {
                 "dk_board": "V3L", "swd_khz": 1000},
     "v3-right": {"snr": None, "address": None, "device": "nRF5340_xxAA_APP", "family": "nrf53", "rotate": 0,
                  "dk_board": "V3R", "swd_khz": 1000},
+    # Alif SK-B1 boards (hub #307, fw_alif built with -DCAM_SIDE=L / R: mustardL / mustardR; onboard J-Link;
+    # public BLE address read from the boot log, the same on every boot).
+    "alif-left": {"snr": "1219649579", "address": "78:59:94:AC:A0:C3", "device": "AB1C1F4M51820PH", "family": "alif",
+                  "rotate": 0},
+    "alif-right": {"snr": "1219642913", "address": "78:59:94:9C:B0:C3", "device": "AB1C1F4M51820PH", "family": "alif",
+                   "rotate": 0},
 }
 V3_LOCAL = pathlib.Path(__file__).resolve().parent / "v3_boards.local.json"  # {"V3L": {"snr", "address"}, ...}
 if V3_LOCAL.exists():

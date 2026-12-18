@@ -14,6 +14,7 @@
  *   0xE0 w d p i n [g]  camera run, result in RTT and a reply (type 0xE0)
  *   0xE1 d / 0xE2 rh rl v / 0xE3 / 0xE4 wh wl   XVCLK divider / extra register writes / clear / CPI line width
  *   0xE5        XSLEEP / XSHUTDOWN wiring check (hub #307 step 0), result in RTT
+ *   0xE6        controller vendor command probe (hub #307 D2), any time while connected, result in RTT
  */
 #include <string.h>
 
@@ -22,6 +23,7 @@
 #include <zephyr/drivers/gpio.h>
 #include <zephyr/sys/reboot.h>
 #include <zephyr/bluetooth/conn.h>
+#include <zephyr/bluetooth/hci.h>
 
 #include "nrf_log.h"
 #include "event.h"
@@ -75,6 +77,49 @@ BT_CONN_CB_DEFINE(phyCallbacks) = {
 	.disconnected = phyDisconnected,
 };
 
+/* hub #307 D2 probe (test command 0xE6, any time while connected): does the Alif ROM controller answer the
+ * audio-sync vendor commands that could give connection event times (co_hci.h HCI_VS_AUSY_*: 0xFC66 connection
+ * event count, 0xFC67 event TX time, 0xFC68 last RX time, 0xFC69 clock sample)? Their parameters are not in the
+ * SDK headers: each is sent with the connection handle (2 bytes) and with no parameters; status and the
+ * returned bytes are logged, 3 rounds 100 ms apart. Runs on the system work queue, not the BT RX thread. */
+static void vsProbe(struct k_work *work)
+{
+	uint16_t h = 0;
+	if (!phyConn || bt_hci_get_conn_handle(phyConn, &h)) {
+		NRF_LOG_RAW_INFO("[E6] not connected\n");
+		return;
+	}
+	static const uint16_t ops[] = {0xFC66, 0xFC67, 0xFC68, 0xFC69};
+	for (int round = 0; round < 3; round++) {
+		for (size_t i = 0; i < ARRAY_SIZE(ops); i++) {
+			for (int withHandle = 1; withHandle >= 0; withHandle--) {
+				struct net_buf *buf = bt_hci_cmd_create(ops[i], withHandle ? 2 : 0);
+				if (!buf) {
+					continue;
+				}
+				if (withHandle) {
+					net_buf_add_le16(buf, h);
+				}
+				struct net_buf *rsp = NULL;
+				int err = bt_hci_cmd_send_sync(ops[i], buf, &rsp);
+				char hex[3 * 20 + 1] = "";
+				if (rsp) {
+					for (int k = 0; k < MIN(rsp->len, 20); k++) {
+						snprintk(hex + 3 * k, 4, "%02x ", rsp->data[k]);
+					}
+				}
+				NRF_LOG_RAW_INFO("%08d [E6] 0x%04x %s: err %d, %u B: %s\n", systemTimeGetMs(), ops[i],
+						 withHandle ? "handle" : "no args", err, rsp ? rsp->len : 0, hex);
+				if (rsp) {
+					net_buf_unref(rsp);
+				}
+			}
+		}
+		k_msleep(100);
+	}
+}
+static K_WORK_DEFINE(vsProbeWork, vsProbe);
+
 static void logRun(const cam_run_t *r, const cam_result_t *s)
 {
 	NRF_LOG_RAW_INFO("[E0] %s pattern 0x%02x core /%u inv %u: status %d, frames ok %u err %u, first %u ms, "
@@ -87,6 +132,10 @@ static void logRun(const cam_run_t *r, const cam_result_t *s)
 static bool testCommand(const ble_command_t *cmd)
 {
 	uint8_t c = cmd->data[0];
+	if (c == 0xE6) {
+		k_work_submit(&vsProbeWork);
+		return true;
+	}
 	if (c < 0xE0 || c > 0xE5) {
 		return false;
 	}

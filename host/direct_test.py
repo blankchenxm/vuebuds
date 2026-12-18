@@ -43,7 +43,7 @@ from bleak import BleakClient, BleakScanner
 import protocol
 
 HERE = pathlib.Path(__file__).resolve().parent
-SIDE = {"v3-left": "left", "v3-right": "right"}
+SIDE = {"v3-left": "left", "v3-right": "right", "alif-left": "left", "alif-right": "right"}
 WALL0 = time.time() - time.monotonic()  # monotonic -> wall clock (time.time())
 EVENTS = None  # events.jsonl of this run, written as things happen (survives an interrupted run)
 

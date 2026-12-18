@@ -7,7 +7,8 @@
 # (SETOOLS app-device-config-1c.json) and our HE image only. hub #300 used SETOOLS' west-gen-flash-conf.json:
 # the Ensemble E7 device config plus A32 / M55-HP stubs for cores the B1 does not have
 # (ALIF_TOC_CONF=west-gen-flash-conf.json builds that one again).
-# JLINK_SN picks the board (default the left SK-B1, 1219649579).
+# JLINK_SN picks the board (default the left SK-B1, 1219649579). ALIF_RESET=sys restarts with the core's system
+# reset request (J-Link reset type 0, AIRCR.SYSRESETREQ) instead of the reset pin (hub #307: SWD without NSRST).
 # usage: tools/swd_flash.sh [build dir]   (default ~/alif/build/fw_alif)
 set -e
 BUILD=${1:-$HOME/alif/build/fw_alif}
@@ -15,6 +16,7 @@ SE=${ALIF_SE_TOOLS_DIR:-$HOME/alif/setools/app-release-exec-macos}
 SN=${JLINK_SN:-1219649579}
 CONF=${ALIF_TOC_CONF:-vuebuds-b1-flash-conf.json}
 TMP=$(mktemp -d)
+RTYPE=2; [ "${ALIF_RESET:-pin}" = sys ] && RTYPE=0
 cp $BUILD/zephyr/zephyr.bin $SE/build/images/zephyr.bin
 [ "$CONF" = vuebuds-b1-flash-conf.json ] && cp ${0:A:h}/alif-b1-flash-conf.json $SE/build/config/$CONF
 (cd $SE && ./app-gen-toc -f build/config/$CONF < /dev/null > $TMP/toc.log 2>&1)
@@ -30,7 +32,7 @@ loadbin $TMP/app.bin 0x80000000
 loadbin $TMP/toc.bin $TOC_ADDR
 verifybin $TMP/app.bin 0x80000000
 verifybin $TMP/toc.bin $TOC_ADDR
-RSetType 2
+RSetType $RTYPE
 r
 g
 qc
