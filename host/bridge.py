@@ -108,8 +108,17 @@ def release(port: Optional[str] = None) -> bool:
     return True
 
 
+PUBLIC_SUFFIX = "/public"  # "AA:BB:...:FF/public": a public address (Alif SK-B1, hub #307); default random static
+
+
 def address_bytes(address: str) -> bytes:
+    address = address.removesuffix(PUBLIC_SUFFIX)
     return bytes(int(x, 16) for x in reversed(address.split(":")))
+
+
+def address_type(address: str) -> int:
+    """HCI address type for the bridge's C command: 0 public, 1 random (the nRF boards)."""
+    return 0 if address.endswith(PUBLIC_SUFFIX) else 1
 
 
 @dataclass
@@ -165,10 +174,10 @@ class Bridge:
         self._send("I")
 
     def configure(self, addresses: list[str], interval_ms: float = DEFAULT_INTERVAL_MS):
-        """Connect slot i to addresses[i] (random static addresses, as the boards use)."""
+        """Connect slot i to addresses[i] (random static, as the nRF boards use; "/public" suffix: public)."""
         payload = struct.pack("<HB", round(interval_ms / 1.25), len(addresses))
         for i, a in enumerate(addresses):
-            payload += bytes([1]) + address_bytes(a)
+            payload += bytes([address_type(a)]) + address_bytes(a)
             self.links[i].address = a
         self._send("C", payload)
 

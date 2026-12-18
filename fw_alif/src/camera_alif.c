@@ -413,6 +413,9 @@ void cameraArmSlot(uint32_t slot, uint8_t skipFrames)
 	arm();
 }
 
+/* Frames taken / bad (wrong byte count), for long runs (hub #307 B4): read over J-Link, no reset needed. */
+volatile uint32_t cameraFramesTaken, cameraFramesBad;
+
 bool cameraGetFrame(camera_frame_t *frame)
 {
 	if (!m_done) {
@@ -425,6 +428,8 @@ bool cameraGetFrame(camera_frame_t *frame)
 	frame->stride = CAM_W;
 	frame->width = CAM_W;
 	frame->height = CAM_H;
+	cameraFramesTaken++;
+	cameraFramesBad += !m_stats.ok;
 	return m_stats.ok;
 }
 

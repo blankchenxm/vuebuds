@@ -88,10 +88,10 @@ BOARDS = {
     "v3-right": {"snr": None, "address": None, "device": "nRF5340_xxAA_APP", "family": "nrf53", "rotate": 0,
                  "dk_board": "V3R", "swd_khz": 1000},
     # Alif SK-B1 boards (hub #307, fw_alif built with -DCAM_SIDE=L / R: mustardL / mustardR; onboard J-Link;
-    # public BLE address read from the boot log, the same on every boot).
-    "alif-left": {"snr": "1219649579", "address": "78:59:94:AC:A0:C3", "device": "AB1C1F4M51820PH", "family": "alif",
+    # public BLE address read from the boot log, the same on every boot; "/public" tells bridge.py its type).
+    "alif-left": {"snr": "1219649579", "address": "78:59:94:AC:A0:C3/public", "device": "AB1C1F4M51820PH", "family": "alif",
                   "rotate": 0},
-    "alif-right": {"snr": "1219642913", "address": "78:59:94:9C:B0:C3", "device": "AB1C1F4M51820PH", "family": "alif",
+    "alif-right": {"snr": "1219642913", "address": "78:59:94:9C:B0:C3/public", "device": "AB1C1F4M51820PH", "family": "alif",
                    "rotate": 0},
 }
 V3_LOCAL = pathlib.Path(__file__).resolve().parent / "v3_boards.local.json"  # {"V3L": {"snr", "address"}, ...}
