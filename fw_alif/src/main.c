@@ -15,6 +15,8 @@
  *   0xE1 d / 0xE2 rh rl v / 0xE3 / 0xE4 wh wl   XVCLK divider / extra register writes / clear / CPI line width
  *   0xE5        XSLEEP / XSHUTDOWN wiring check (hub #307 step 0), result in RTT
  *   0xE6        controller vendor command probe (hub #307 D2), any time while connected, result in RTT
+ *   0xE7 n      frames skipped after each wake (hub #307 E2), any time; boot value CAM_WAKE_SKIP
+ *   0xE8 a b [t] ask the central for interval a-b x 1.25 ms (timeout t x 40 ms) now (hub #307 E6)
  */
 #include <string.h>
 
@@ -38,6 +40,7 @@
 
 extern void cameraReleaseForTest(void);  // camera_alif.c
 extern void cameraPinCheck(void);        // camera_alif.c: 0xE5 XSLEEP / XSHUTDOWN check
+extern void cameraSetWakeSkip(uint8_t n); // camera_alif.c: 0xE7
 
 static bool streaming;
 static bool streamPaused;
@@ -120,6 +123,84 @@ static void vsProbe(struct k_work *work)
 }
 static K_WORK_DEFINE(vsProbeWork, vsProbe);
 
+/* hub #307 E6 (test command 0xE8 min max [timeout], units 1.25 ms / 10 ms): the board asks the central for
+ * new connection parameters now, as CONFIG_BT_GAP_AUTO_UPDATE_CONN_PARAMS did 5 s after connecting. */
+static struct bt_le_conn_param m_e8Param;
+static void e8One(struct bt_conn *conn, void *data)
+{
+	int err = bt_conn_le_param_update(conn, &m_e8Param);
+	NRF_LOG_RAW_INFO("%08d [E8] asked for interval %u-%u x 1.25 ms, timeout %u x 10 ms: %d\n", systemTimeGetMs(),
+			 m_e8Param.interval_min, m_e8Param.interval_max, m_e8Param.timeout, err);
+}
+static void e8Request(struct k_work *w)
+{
+	bt_conn_foreach(BT_CONN_TYPE_LE, e8One, NULL);
+}
+static K_WORK_DEFINE(e8Work, e8Request);
+
+/* hub #307 E6: recovery when the Alif ROM controller stops completing notifications (seen through the nRF5340
+ * bridge, 2 of 8 streams; and every time after the central rejected a connection parameter request). First
+ * stalled packet (ble.c, 2 s without a free slot) on a connection: disconnect, so the central reconnects. Still
+ * that connection 5 s later (the controller does not answer): reboot. A fatal error (e.g. the host's "Controller
+ * unresponsive" assert) also reboots instead of halting. The reason is kept over the reboot and logged at boot. */
+#define RECOVER_MAGIC_STALL 0x5354414cu  // "STAL"
+#define RECOVER_MAGIC_FATAL 0x4641544cu  // "FATL"
+static __noinit uint32_t m_recoverMark[2];
+static uint32_t m_stallConn;
+
+static void stallRebootCheck(struct k_timer *t)
+{
+	if (m_stallConn && bleConnection() == m_stallConn) {
+		m_recoverMark[0] = RECOVER_MAGIC_STALL;
+		m_recoverMark[1] = m_stallConn;
+		sys_reboot(SYS_REBOOT_COLD);
+	}
+}
+static K_TIMER_DEFINE(stallTimer, stallRebootCheck, NULL);
+
+static void stallDisconnectOne(struct bt_conn *conn, void *data)
+{
+	int err = bt_conn_disconnect(conn, BT_HCI_ERR_REMOTE_USER_TERM_CONN);
+	NRF_LOG_RAW_INFO("%08d [main] stalled: disconnect -> %d\n", systemTimeGetMs(), err);
+}
+static void stallDisconnect(struct k_work *w)
+{
+	bt_conn_foreach(BT_CONN_TYPE_LE, stallDisconnectOne, NULL);
+}
+static K_WORK_DEFINE(stallWork, stallDisconnect);
+
+void bleNotifyStalled(uint32_t count)
+{
+	uint32_t conn = bleConnection();
+	if (conn == 0 || conn == m_stallConn) {
+		return;  // already recovering this connection
+	}
+	m_stallConn = conn;
+	NRF_LOG_RAW_INFO("%08d [main] notifications stalled on connection %u: disconnecting (reboot in 5 s if that "
+			 "does not happen)\n", systemTimeGetMs(), conn);
+	k_timer_start(&stallTimer, K_SECONDS(5), K_NO_WAIT);
+	k_work_submit(&stallWork);
+}
+
+void k_sys_fatal_error_handler(unsigned int reason, const struct arch_esf *esf)
+{
+	ARG_UNUSED(esf);
+	m_recoverMark[0] = RECOVER_MAGIC_FATAL;
+	m_recoverMark[1] = reason;
+	sys_reboot(SYS_REBOOT_COLD);
+}
+
+static void logRecovery(void)
+{
+	if (m_recoverMark[0] == RECOVER_MAGIC_STALL) {
+		NRF_LOG_RAW_INFO("[main] rebooted: notifications stalled on connection %u and the disconnect did not "
+				 "happen (hub #307 E6)\n", m_recoverMark[1]);
+	} else if (m_recoverMark[0] == RECOVER_MAGIC_FATAL) {
+		NRF_LOG_RAW_INFO("[main] rebooted after fatal error %u (hub #307 E6)\n", m_recoverMark[1]);
+	}
+	m_recoverMark[0] = 0;
+}
+
 static void logRun(const cam_run_t *r, const cam_result_t *s)
 {
 	NRF_LOG_RAW_INFO("[E0] %s pattern 0x%02x core /%u inv %u: status %d, frames ok %u err %u, first %u ms, "
@@ -134,6 +215,17 @@ static bool testCommand(const ble_command_t *cmd)
 	uint8_t c = cmd->data[0];
 	if (c == 0xE6) {
 		k_work_submit(&vsProbeWork);
+		return true;
+	}
+	if (c == 0xE8 && cmd->len >= 3) {
+		m_e8Param = (struct bt_le_conn_param)BT_LE_CONN_PARAM_INIT(cmd->data[1], cmd->data[2], 0,
+									     cmd->len >= 4 ? cmd->data[3] * 4 : 400);
+		k_work_submit(&e8Work);
+		return true;
+	}
+	if (c == 0xE7 && cmd->len >= 2) {
+		cameraSetWakeSkip(cmd->data[1]);
+		NRF_LOG_RAW_INFO("%08d [main] frames skipped after each wake: %u\n", systemTimeGetMs(), cmd->data[1]);
 		return true;
 	}
 	if (c < 0xE0 || c > 0xE5) {
@@ -317,6 +409,7 @@ static void processEvent(event_t event)
 int main(void)
 {
 	NRF_LOG_RAW_INFO("%08d [mustard] booting... (Alif %s, hub #307)\n", systemTimeGetMs(), CONFIG_BOARD_TARGET);
+	logRecovery();
 	holdEnbufLow();
 	bleInit();
 	cameraProbe();

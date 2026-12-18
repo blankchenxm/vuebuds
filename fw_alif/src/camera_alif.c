@@ -165,6 +165,15 @@ static K_SEM_DEFINE(m_armSem, 0, 1);
 #define CAM_WAKE_SKIP 0  // frames dropped after each arm (build option, -DEXTRA_DEFINES=CAM_WAKE_SKIP=n)
 #endif
 static volatile uint8_t m_skipLeft;
+static uint8_t m_wakeSkip = CAM_WAKE_SKIP;
+
+void cameraSetWakeSkip(uint8_t n)
+{
+	m_wakeSkip = n;
+}
+#ifdef CAM_WAKE_TRACE
+static uint8_t m_wakeIndex;
+#endif
 
 static void captureThread(void *a, void *b, void *c)
 {
@@ -173,7 +182,22 @@ static void captureThread(void *a, void *b, void *c)
 		struct video_buffer *vb = NULL;
 		while (video_dequeue(vdev, VIDEO_EP_OUT, &vb, K_FOREVER) || !vb) {
 		}
-#if CAM_WAKE_SKIP > 0
+#ifdef CAM_WAKE_TRACE
+		/* Diagnostic (hub #307 E2): every frame after a wake, kept or skipped: mean (every 16th byte),
+		 * exposure registers as read now, time since arm. */
+		{
+			uint32_t sum = 0, n = 0;
+			for (uint32_t i = 0; i < vb->bytesused; i += 16, n++) {
+				sum += vb->buffer[i];
+			}
+			uint16_t it, dg;
+			uint8_t ag;
+			camExposure(&it, &ag, &dg);
+			NRF_LOG_RAW_INFO("[wake] frame %u: mean %u, bytes %u, %u us after arm, regs intg %u again 0x%02x dgain 0x%03x\n",
+					 m_wakeIndex++, n ? sum / n : 0, vb->bytesused,
+					 (uint32_t)(timesyncLocalUs() - m_arm_us), it, ag, dg);
+		}
+#endif
 		/* Experiment (hub #308 brightness swings): let the sensor's auto exposure see CAM_WAKE_SKIP frames
 		 * after a wake before the one that is kept. */
 		if (m_skipLeft) {
@@ -184,7 +208,6 @@ static void captureThread(void *a, void *b, void *c)
 			k_sem_give(&m_armSem);
 			continue;
 		}
-#endif
 		m_armed = false;
 		m_done = vb;
 		m_stats.frame++;
@@ -214,7 +237,10 @@ static void arm(void)
 	m_buf->bytesused = 0;
 	m_arm_us = timesyncLocalUs();
 	m_armed = true;
-	m_skipLeft = CAM_WAKE_SKIP;
+	m_skipLeft = m_wakeSkip;
+#ifdef CAM_WAKE_TRACE
+	m_wakeIndex = 0;
+#endif
 	k_sem_give(&m_armSem);
 	video_enqueue(vdev, VIDEO_EP_OUT, m_buf);
 	int err = video_stream_start(vdev);  // snapshot mode, waits for VSYNC; stops itself after the frame

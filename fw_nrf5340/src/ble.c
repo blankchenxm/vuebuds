@@ -38,6 +38,7 @@
 #define CMD_STREAM_STOP 0xB0
 #define CMD_SNAPSHOT 0xB2
 #define CMD_TIME 0xBB  // R_TIME (ringcmd.h): stamped here, on the BT RX thread
+#define CMD_ANCHOR 0xBE  // INTERFACES D3: bridge -> Alif board, stamped like 0xBB; nRF boards ignore it
 #define NOTIFY_IN_FLIGHT CONFIG_BT_ATT_TX_COUNT
 #define NOTIFY_WAIT_MS 2000  // no notification completed for this long: give up the frame
 
@@ -53,6 +54,7 @@ volatile uint16_t bleConnIntervalUnits;
 static atomic_t m_connections;   // connections since boot; the current one's number while connected
 static volatile uint32_t m_connId;  // 0 while disconnected
 static void (*bleTimeRequestHook)(uint32_t token, uint64_t rx_us);  // 0xBB (ringcmd.c)
+static void (*bleAnchorHook)(uint64_t anchor_us, uint64_t rx_us);     // 0xBE (fw_alif timesync_alif.c)
 static bool (*m_priorityPending)(void);  // R_TIME waiting (ringcmd.c): sent between a frame's packets
 static void (*m_prioritySend)(void);
 static uint8_t controlValue;
@@ -93,6 +95,12 @@ static ssize_t controlWrite(struct bt_conn *conn, const struct bt_gatt_attr *att
       bleTimeRequestHook(sys_get_le32((const uint8_t *)buf + 1), rx_us);
     }
     return len;  // not logged: hosts ask hundreds of times
+  }
+  if (cmd == CMD_ANCHOR) {
+    if (len >= 9 && bleAnchorHook) {
+      bleAnchorHook(sys_get_le64((const uint8_t *)buf + 1), rx_us);
+    }
+    return len;  // the bridge sends it every second; not set on the nRF boards (plan E): ignored
   }
   NRF_LOG_INFO("writing to 1403 0x%02x (%u bytes)", cmd, len);
   if (len > 1 || (cmd != CMD_STREAM_START && cmd != CMD_SNAPSHOT && cmd != CMD_STREAM_STOP)) {
@@ -302,6 +310,11 @@ uint32_t bleConnection(void)
   return m_connId;
 }
 
+void bleSetAnchorHandler(void (*handler)(uint64_t anchor_us, uint64_t rx_us))
+{
+  bleAnchorHook = handler;
+}
+
 void bleSetTimeRequestHandler(void (*handler)(uint32_t token, uint64_t rx_us))
 {
   bleTimeRequestHook = handler;
@@ -314,6 +327,13 @@ void bleSetPriorityReply(bool (*pending)(void), void (*send)(void))
 }
 
 static bool sendImage(const ble_frame_header_t *header, ble_reader_t read, void *ctx);
+
+/* Called when a packet waited NOTIFY_WAIT_MS for a free notification slot (count: in a row, 0 after a packet
+ * went out). Default: nothing (the frame is dropped, as before). fw_alif overrides it (hub #307 E6). */
+__weak void bleNotifyStalled(uint32_t count)
+{
+}
+static uint32_t m_stalls;
 
 static void notifyDone(struct bt_conn *conn, void *user_data)
 {
@@ -330,8 +350,10 @@ static bool sendPacket(uint16_t length, uint32_t conn_id, void (*fill)(uint8_t *
   if (k_sem_take(&notifySlots, K_MSEC(NOTIFY_WAIT_MS)) != 0) {
     NRF_LOG_RAW_INFO("%08d [ble] no notification completed in %d ms, frame dropped\n", systemTimeGetMs(),
                      NOTIFY_WAIT_MS);
+    bleNotifyStalled(++m_stalls);
     return false;
   }
+  m_stalls = 0;
   if (currentConn == NULL || m_connId != conn_id) {
     k_sem_give(&notifySlots);
     return false;
