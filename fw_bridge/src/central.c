@@ -54,6 +54,13 @@ typedef struct {
   uint64_t anchorUs;
   uint16_t anchorCounter;
   bool clockChecked;
+  // INTERFACES D3 (Alif boards): 0xBE / 'A' writes timed right after an anchor report.
+  struct k_work_delayable anchored;
+  uint64_t lastWriteUs;     // bridge time of this bridge's last other write to the link
+  uint64_t lastNotifyUs;    // bridge time of the board's last notification
+  uint64_t nextAnchorRefUs;  // next 0xBE due (bridge time)
+  bool tokenPending;        // 'A' from the PC: 0xBB <token> in a known event
+  uint32_t token;
 } slot_t;
 
 static slot_t slots[CENTRAL_SLOTS];
@@ -64,10 +71,20 @@ static struct k_spinlock anchorLock;
 
 #define CMD_TIME_REFERENCE 0xB5  // fw_nrf5340/src/timesync.h
 #define REFERENCE_PERIOD_S 5
+#define CMD_ANCHOR 0xBE          // INTERFACES D3: [cmd][anchor us u64] = "this packet goes out at this anchor"
+#define CMD_TIME 0xBB            // INTERFACES C2: [cmd][token u32] -> R_TIME
+#define ANCHOR_REF_PERIOD_US 1000000u
+/* hub #307 E6: no 0xBE while the board is sending (a notification less than this long ago). A write arriving
+ * while an Alif board streams sometimes stops its ROM controller for good: with 0xBE once a second 3-7 such
+ * stalls per board in 5 min of two-board streaming, without it 0 (12-17). The board keeps its fit meanwhile. */
+#define ANCHOR_REF_QUIET_US 200000u
+#define ANCHORED_AFTER_US 1000u   // write at least this long after the anchor report's event ...
+#define ANCHORED_BEFORE_US 3000u  // ... and at least this long before the next event
 
 static void connectNext(struct k_work *work);
 static void scheduleReference(void);
 static void clockCheck(int i);
+static void anchoredSend(struct k_work *work);
 static K_WORK_DELAYABLE_DEFINE(connectWork, connectNext);
 
 static void text(int slot, const char *fmt, ...)
@@ -131,6 +148,7 @@ static uint8_t onNotify(struct bt_conn *conn, struct bt_gatt_subscribe_params *p
   }
   s->packets++;
   s->bytes += length;
+  centralNowUs(&s->lastNotifyUs);
   usbSendFrame(FRAME_NOTIFY, i, data, length);
   return BT_GATT_ITER_CONTINUE;
 }
@@ -252,6 +270,11 @@ static bool onVendorEvent(struct net_buf_simple *buf)
     slots[i].anchorUs = evt->anchor_point_us;
     slots[i].anchorCounter = evt->event_counter;
     k_spin_unlock(&anchorLock, key);
+    if (slots[i].ready && (slots[i].tokenPending || (evt->anchor_point_us >= slots[i].nextAnchorRefUs &&
+                                                     evt->anchor_point_us >= slots[i].lastNotifyUs +
+                                                                             ANCHOR_REF_QUIET_US))) {
+      k_work_schedule(&slots[i].anchored, K_NO_WAIT);
+    }
   }
   return true;
 }
@@ -275,6 +298,7 @@ static int writeTimed(int i, uint8_t cmd, const uint64_t *t_us)
     sys_put_le64(*t_us, &msg[11]);
     len = 19;
   }
+  centralNowUs(&s->lastWriteUs);
   return bt_gatt_write_without_response(s->conn, s->controlHandle, msg, len, false);
 }
 
@@ -285,7 +309,13 @@ static void sendReferences(struct k_work *work)
 {
   for (int i = 0; i < CENTRAL_SLOTS; i++) {
     if (slots[i].ready) {
-      writeTimed(i, CMD_TIME_REFERENCE, NULL);
+      /* hub #307 E6: not to the Alif boards (public address; the nRF boards use random static ones). They
+       * ignore 0xB5 (bridge time from 0xBE), and a write arriving while one sends notifications sometimes
+       * stops its ROM controller: with 0xB5 every 5 s 1 such stall in 10 min of two-board ring + fetch,
+       * without it 0 in 20 min (12-17). */
+      if (slots[i].addr.type != BT_ADDR_LE_PUBLIC) {
+        writeTimed(i, CMD_TIME_REFERENCE, NULL);
+      }
       if (!slots[i].clockChecked) {
         slots[i].clockChecked = true;
         clockCheck(i);
@@ -489,6 +519,7 @@ void centralInit(void)
   for (int i = 0; i < CENTRAL_SLOTS; i++) {
     k_work_init(&slots[i].setup, setupLink);
     k_work_init(&slots[i].resub, resubscribe);
+    k_work_init_delayable(&slots[i].anchored, anchoredSend);
   }
   int err = bt_enable(NULL);
   printk("[bridge] Bluetooth %s (%d)\n", err ? "failed" : "on", err);
@@ -542,6 +573,7 @@ void centralWrite(uint8_t mask, const uint8_t *data, uint16_t len)
     slot_t *s = &slots[i];
     int8_t err = -ENOTCONN;
     if (s->conn && s->connected && s->controlHandle) {
+      centralNowUs(&s->lastWriteUs);
       err = bt_gatt_write_without_response(s->conn, s->controlHandle, data, len, false);
     }
     usbSendFrame(FRAME_WRITE, i, &err, 1);
@@ -593,6 +625,66 @@ bool centralNowUs(uint64_t *us)
   k_spin_unlock(&anchorLock, key);
   *us = ticks * 15625u / 512u;
   return true;
+}
+
+/* INTERFACES D3: one write that goes out as the bridge's first packet of the next connection event, whose
+ * anchor (newest anchor + one interval) is then known: 'A' (0xBB <token>, reply FRAME_ANCHORED to the PC)
+ * or the once-a-second 0xBE <anchor>. Runs from the anchor report; waits until ANCHORED_AFTER_US after the
+ * anchor, gives up for this event when less than ANCHORED_BEFORE_US is left or when another write of this
+ * bridge went out after the anchor (it would go first), and tries again at the next report. */
+static void anchoredSend(struct k_work *work)
+{
+  slot_t *s = CONTAINER_OF(k_work_delayable_from_work(work), slot_t, anchored);
+  int i = s - slots;
+  k_spinlock_key_t key = k_spin_lock(&anchorLock);
+  bool valid = s->anchorValid;
+  uint64_t anchor = s->anchorUs;
+  k_spin_unlock(&anchorLock, key);
+  uint64_t now;
+  centralNowUs(&now);
+  uint32_t interval_us = interval * 1250u;
+  if (!valid || !s->ready || !s->conn || now < anchor) {
+    return;
+  }
+  uint64_t since = now - anchor;
+  if (since < ANCHORED_AFTER_US) {
+    k_work_schedule(&s->anchored, K_USEC(ANCHORED_AFTER_US - since));
+    return;
+  }
+  if (since + ANCHORED_BEFORE_US > interval_us || s->lastWriteUs + 500 > anchor) {
+    return;  // the next report tries again
+  }
+  uint64_t at = anchor + interval_us;
+  uint8_t msg[9];
+  int err;
+  if (s->tokenPending) {
+    s->tokenPending = false;
+    msg[0] = CMD_TIME;
+    sys_put_le32(s->token, &msg[1]);
+    err = bt_gatt_write_without_response(s->conn, s->controlHandle, msg, 5, false);
+    uint8_t reply[13];
+    sys_put_le32(s->token, &reply[0]);
+    sys_put_le64(err ? 0 : at, &reply[4]);
+    reply[12] = err == 0;
+    usbSendFrame(FRAME_ANCHORED, i, reply, sizeof(reply));
+  } else {
+    msg[0] = CMD_ANCHOR;
+    sys_put_le64(at, &msg[1]);
+    err = bt_gatt_write_without_response(s->conn, s->controlHandle, msg, 9, false);
+    s->nextAnchorRefUs = now + ANCHOR_REF_PERIOD_US;
+  }
+}
+
+void centralAnchoredTime(uint8_t slot, uint32_t token)
+{
+  if (slot >= CENTRAL_SLOTS || !slots[slot].ready) {
+    uint8_t reply[13] = {0};
+    sys_put_le32(token, &reply[0]);
+    usbSendFrame(FRAME_ANCHORED, slot, reply, sizeof(reply));
+    return;
+  }
+  slots[slot].token = token;
+  slots[slot].tokenPending = true;  // sent after the next anchor report
 }
 
 /* Once per link: the RTC-based bridge time must sit just after the newest anchor point. */

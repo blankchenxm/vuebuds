@@ -59,3 +59,33 @@ J-Link RTT search does not find it). JLinkRTTLogger did not find it even with th
   for ~23 MHz with line 688), capped by MAX_INTG (VGA 512, QVGA 272). So a faster PCLK means a shorter exposure:
   VGA at 22.86 MHz gets a 12.6× shorter exposure with the default tables (mean 10 vs 64); MAX_INTG 3408 (12 steps) gives the 1.82 MHz
   brightness back with 118 ms frames in a dim room (303 ms at 1.82 MHz).
+
+## V3 picture flow on the SK-B1 (hub #307, 2026-12-17)
+
+Build: `west build -b alif_b1_sk/ab1c1f4m51820ph0/rtss_he -d ~/alif/build/<name> fw_alif -- -DCAM_SIDE=L|R`
+(name `mustardL` / `mustardR`). `fw_alif` compiles the shared `fw_nrf5340/src` files (BLE protocol, snapshot,
+ring, ring commands, JPEG / PNG), with `camera_alif.c`, `timesync_alif.c` and `psram_none.c` in place of the nRF
+ones: the same commands, replies and frame header as the V3 (INTERFACES C2). Defaults: VGA at 22.86 MHz, auto
+exposure ceiling and flicker step 277 lines, ring of JPEG q85 in TCM (847 KB, no PSRAM: 7-10 VGA frames here).
+
+- **Bridge time (INTERFACES D3)**: the Alif ROM controller cannot report connection-event times (vendor
+  commands 0xFC66-0xFC69 unknown), so plan E does not work. The bridge (`fw_bridge`, nRF5340 NCM build) sends
+  `0xBE <anchor>` once a second as its first packet of a known connection event, only while the board sent
+  nothing for 200 ms; the board fits a line through the last 30 s (`timesync_alif.c`). Then mode 2, `0xB7 <T>`
+  and the bridge-time flag 0x01 work as on the V3. `0xB5` is not sent to the Alif boards and ignored by them.
+  Local clock: SysTick (LPRTC build option `lprtc.conf` + `lprtc.overlay` runs 1.34 % fast: RC, not the crystal).
+- **Stalls (hub #307 E6)**: a write from the central arriving while the board sends notifications sometimes
+  stops the ROM controller for good (no completed notifications, no answer to HCI commands, also no
+  disconnect). Avoided on the bridge side (above); host flow control off (`prj.conf`) made it rarer. If one
+  happens anyway (e.g. a PC writing during a fetch), the board restarts only the controller (`bt_disable` /
+  `bt_enable`, ES0 powered down and up, ~0.2 s; ring, clock generation and sync kept), and resets the SoC if
+  that does not end the connection in 20 s. Repro: stream or fetch and write `0xB9` 5 times a second.
+- Do not use `NVIC_SystemReset()` on the M55-HE: the core and its debug port stayed dead until an SE reset
+  (flashing over SE-UART, `west flash --runner alif_flash`, does one). `sys_reboot()` is an SE SoC reset; no
+  RAM survives it.
+- Test commands (not in INTERFACES): `0xE7 n` frames dropped after each wake (`CAM_WAKE_SKIP` = boot value, 0),
+  `0xE8 a b [t]` ask the central for a new connection interval now, `CAM_WAKE_TRACE` build option (one log line
+  per frame after a wake; fills the RTT buffer when streaming).
+- Tools: `fw_alif/tools/v3flow_b2.py`, `v3flow_b4.py` (one board, direct), `fw_bridge/tools/anchored_test.py`
+  (board time vs anchor through the bridge), `fw_bridge/tools/pair_ring_test.py` (two boards, ring on the
+  bridge's clock, pairs fetched by time, R_STATUS and frame counters), `host/direct_accept.py ring3` (direct).

@@ -67,6 +67,11 @@ static void handle(uint8_t cmd, const uint8_t *p, uint16_t len)
         centralTimeReply(p[0] | (p[1] << 8) | (p[2] << 16) | ((uint32_t)p[3] << 24));
       }
       break;
+    case 'A':
+      if (len >= 5) {
+        centralAnchoredTime(p[0], p[1] | (p[2] << 8) | (p[3] << 16) | ((uint32_t)p[4] << 24));
+      }
+      break;
     case 'X':
       if (len >= 1) {
         centralDisconnect(p[0]);

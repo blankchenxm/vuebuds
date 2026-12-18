@@ -11,6 +11,8 @@ Frames (little endian):
       'T'  [slot mask][delay ms u16][command]  timed command: T = newest anchor point + delay on
                                the bridge's clock, the same T for all boards (0xB7 = picture at T)
       'Q'  [token u32]         bridge time (PC <-> bridge clock sync)
+      'A'  [slot u8][token u32] (INTERFACES D3) 0xBB <token> to that board as the bridge's first packet
+                               of the next connection event; the board answers R_TIME as usual
   bridge -> PC  [A5 5A][type][slot][len u16][payload]
       'N'  one data notification ([seq, flags, ...], protocol.FrameAssembler)
       'E'  link event (central_event_t in fw_bridge/src/central.h)
@@ -19,6 +21,8 @@ Frames (little endian):
       'Q'  [token u32][bridge time u64 us][ok u8]  answer to 'Q' (ok is always 1); bridge time = us
                                since the bridge booted: re-sync after it reboots or is re-plugged
       'T'  [command u8][T u64 us]  answer to 'T': the bridge time used (0: no anchor, not sent)
+      'A'  [token u32][anchor u64 us][ok u8]  answer to 'A' (slot = the board): the bridge time of the
+                               event the 0xBB went out in (0 / ok 0: not sent)
 
 The nRF5340 bridge with a USB CDC-NCM network adapter (hub #277, fw_bridge/prj_5340_ncm.conf) speaks the
 same frames over TCP: pass the port as "tcp:192.168.7.1:5000" (NCM_PORT).
@@ -108,8 +112,17 @@ def release(port: Optional[str] = None) -> bool:
     return True
 
 
+PUBLIC_SUFFIX = "/public"  # "AA:BB:...:FF/public": a public address (Alif SK-B1, hub #307); default random static
+
+
 def address_bytes(address: str) -> bytes:
+    address = address.removesuffix(PUBLIC_SUFFIX)
     return bytes(int(x, 16) for x in reversed(address.split(":")))
+
+
+def address_type(address: str) -> int:
+    """HCI address type for the bridge's C command: 0 public, 1 random (the nRF boards)."""
+    return 0 if address.endswith(PUBLIC_SUFFIX) else 1
 
 
 @dataclass
@@ -139,6 +152,7 @@ class Bridge:
         self.write_results: list[tuple[float, int, int]] = []  # (time, slot, err)
         self._time_wait: dict = {}  # token -> Event, then (bridge_us, ok)
         self.timed: list[tuple[float, int, int]] = []  # 'T' answers: (time.monotonic(), command, T us)
+        self.anchored: dict[int, tuple] = {}  # 'A' answers by token: (time.monotonic(), slot, anchor us, ok)
         self._ser = open_port(self.port, 0.1)
         self._ser.dtr = True
         self._stop = threading.Event()
@@ -165,10 +179,10 @@ class Bridge:
         self._send("I")
 
     def configure(self, addresses: list[str], interval_ms: float = DEFAULT_INTERVAL_MS):
-        """Connect slot i to addresses[i] (random static addresses, as the boards use)."""
+        """Connect slot i to addresses[i] (random static, as the nRF boards use; "/public" suffix: public)."""
         payload = struct.pack("<HB", round(interval_ms / 1.25), len(addresses))
         for i, a in enumerate(addresses):
-            payload += bytes([1]) + address_bytes(a)
+            payload += bytes([address_type(a)]) + address_bytes(a)
             self.links[i].address = a
         self._send("C", payload)
 
@@ -181,6 +195,10 @@ class Bridge:
 
     def time_query(self, token: int):
         self._send("Q", struct.pack("<I", token))
+
+    def anchored_time(self, slot: int, token: int):
+        """INTERFACES D3: 0xBB <token> in a known connection event; the answer lands in self.anchored."""
+        self._send("A", struct.pack("<BI", slot, token))
 
     def bridge_clock(self, samples: int = 16, timeout: float = 0.5):
         """PC <-> bridge clock over USB: ask the bridge's time `samples` times, keep the shortest
@@ -269,6 +287,9 @@ class Bridge:
             if isinstance(ev, threading.Event):
                 self._time_wait[tok] = (us, ok)
                 ev.set()
+        elif ftype == "A" and len(payload) >= 13:
+            tok, us, ok = struct.unpack_from("<IQB", payload)
+            self.anchored[tok] = (time.monotonic(), slot, us, ok)
         elif ftype == "T" and len(payload) >= 9:
             cmd, t_us = struct.unpack_from("<BQ", payload)
             self.timed.append((time.monotonic(), cmd, t_us))

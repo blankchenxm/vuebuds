@@ -1,7 +1,9 @@
 /*
- * SK-B1 for hub #300. The camera board (UC-806, IO at 1.8 V) is wired straight to J6:
+ * SK-B1 for hub #300 / #307. The camera board (UC-806, IO at 1.8 V) is wired straight to J6:
  * SCL P2_7, SDA P2_6 (I2C1), VSYNC P0_6, HSYNC P2_0, PCLK P2_1, MCLK = LPCAM XVCLK P2_3,
- * D0-D7 P4_0-P4_7 = the board's pinctrl_lpcam / pinctrl_i2c1 groups.
+ * D0-D7 P4_0-P4_7 = the board's pinctrl_lpcam / pinctrl_i2c1 groups;
+ * hub #307: XSLEEP -> J6-18 (C_PWDN, P1_3), XSHUTDOWN -> J6-17 (C_RESETn, P15_1 = LPGPIO 1),
+ * through the solder jumpers S10 / S9.
  * Not used: the level shifter (CAM_ENBUF P3_2 is held low in main.c), LED0 (P4_5 = D5),
  * pinctrl_ospi0 (shares P2_1 / P4_1 / P4_2 with the camera).
  */
@@ -11,11 +13,52 @@
  * The LP-CAM DMA gets an AXI slave error (BRESP 2) writing ordinary DTCM: bus masters may only write TCM
  * that the SAU / TGU mark non-secure. Alif's own SK-B1 video sample enables this "ns" region, which also
  * links the video buffer pool into it (soc/alif/balletto/common/alif_ns.ld); the SAU / TGU are set from
- * this reg at every boot (hal_alif sau_tcm_ns_setup.c). 768 KB (128 KB TGU blocks) for two VGA buffers.
+ * this reg at every boot (hal_alif sau_tcm_ns_setup.c). 384 KB (128 KB TGU blocks) for one VGA buffer
+ * (hub #307: one picture at a time); diag.overlay has 768 KB for two (camera test runs, 0xE0).
+ *
+ * ring_ram: the rest of the DTCM after it, the encoders' workspace and the ring buffer without a PSRAM
+ * (camera_alif.c frame_pool_after(); hub #307 B2). Inside the DTCM "RAM" region like ns: the linker
+ * fails if anything else lands there.
  */
 &ns {
 	status = "okay";
-	reg = <0x20040000 DT_SIZE_K(768)>;
+	reg = <0x20040000 DT_SIZE_K(384)>;
+};
+
+/ {
+	ring_ram: memory@200a0000 {
+		compatible = "zephyr,memory-region";
+		reg = <0x200a0000 DT_SIZE_K(896)>;
+		zephyr,memory-region = "RING_RAM";
+	};
+};
+
+&pinctrl {
+	cam_xsleep_gpio: cam_xsleep_gpio {
+		group0 {
+			pinmux = <PIN_P1_3__GPIO>;
+			read-enable = <0x1>;
+		};
+	};
+	cam_xshutdown_lpgpio: cam_xshutdown_lpgpio {
+		group0 {
+			pinmux = <PIN_P15_1__LPGPIO>;
+			read-enable = <0x1>;
+		};
+	};
+};
+
+/* Only the camera's pins: the board's default groups also take P1_4-P1_7 / P15_0. */
+&gpio1 {
+	status = "okay";
+	pinctrl-0 = <&cam_xsleep_gpio>;
+	pinctrl-names = "default";
+};
+
+&lpgpio {
+	status = "okay";
+	pinctrl-0 = <&cam_xshutdown_lpgpio>;
+	pinctrl-names = "default";
 };
 
 / {

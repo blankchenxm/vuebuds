@@ -1,0 +1,7 @@
+/* hub #307 E5 experiment: LPRTC0 (32.768 kHz) as the board's local clock (timesync_alif.c LOCAL_CLOCK_LPRTC).
+ * With the node okay the SoC init turns its clock on (VBAT LPRTC0_CLK_EN); timesync_alif.c starts it.
+ * Not used by default: on the SK-B1 it runs 1.34 % fast against the bridge (from the RC oscillator, not the
+ * 32 kHz crystal), and the 0xBE fit through it was no better than through SysTick (12-17). */
+&rtc0 {
+	status = "okay";
+};

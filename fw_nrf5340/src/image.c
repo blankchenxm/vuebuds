@@ -14,8 +14,13 @@
 #define PNG_LEVEL 6  // zlib default; the PC check (tools/codec_test) matched OpenCV's PNG size
 #define BENCH_FORMATS 7
 
-static uint8_t m_format = BLE_FORMAT_RAW;
-static uint8_t m_quality;
+// Boot format (0xB3 changes it). fw_alif builds JPEG q85 (hub #307: no PSRAM, compressed pictures in the ring).
+#ifndef IMAGE_FORMAT_DEFAULT
+#define IMAGE_FORMAT_DEFAULT BLE_FORMAT_RAW
+#define IMAGE_QUALITY_DEFAULT 0
+#endif
+static uint8_t m_format = IMAGE_FORMAT_DEFAULT;
+static uint8_t m_quality = IMAGE_QUALITY_DEFAULT;
 static uint16_t m_frame_id;
 static bool m_bench;  // 0xB4: the next frame goes out raw, PNG and JPEG q95 / 90 / 85 / 75 / 60
 static ble_frame_header_t m_header;

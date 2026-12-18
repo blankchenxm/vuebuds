@@ -1,0 +1,19 @@
+{
+    "DEVICE": {
+        "disabled": false,
+        "binary": "app-device-config-1c.json",
+        "version": "0.5.00",
+        "signed": true
+    },
+    "HE_APP": {
+        "disabled": false,
+        "binary": "zephyr.bin",
+        "version": "1.0.0",
+        "signed": true,
+        "cpu_id": "M55_HE",
+        "flags": [
+            "boot"
+        ],
+        "mramAddress": "0x80000000"
+    }
+}

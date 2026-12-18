@@ -1,0 +1,12 @@
+/*
+ * Camera test runs with two VGA buffers (0xE0 runs of several frames back to back, hub #300 R2 / #307 A2 A4):
+ * west build ... -- -DEXTRA_DTC_OVERLAY_FILE=diag.overlay -DEXTRA_CONF_FILE=diag.conf
+ * The ring gets the 512 KB after the larger ns region.
+ */
+&ns {
+	reg = <0x20040000 DT_SIZE_K(768)>;
+};
+
+&ring_ram {
+	reg = <0x20100000 DT_SIZE_K(512)>;
+};
