@@ -50,6 +50,7 @@ def main():
     ap.add_argument("--boards", nargs="+", default=["alif-left"], choices=sorted(P.BOARDS))
     ap.add_argument("--port", default=bridge.NCM_PORT)
     ap.add_argument("--seconds", type=float, default=120)
+    ap.add_argument("--settle", type=float, default=10, help="s idle first (the boards' 0xBE fit needs 4 samples)")
     ap.add_argument("--per-second", type=int, default=8)
     ap.add_argument("--stream", action="store_true")
     a = ap.parse_args()
@@ -72,7 +73,9 @@ def main():
         br.configure([P.BOARDS[b]["address"] for b in a.boards])
         if not br.wait_ready(list(range(n)), timeout=40):
             sys.exit("boards not ready through the bridge")
-        time.sleep(2)
+        # the bridge sends 0xBE only while a board is quiet (hub #307 E6), and the 'A' answers below keep it
+        # busy: let the boards fit the bridge time first (R_TIME is on their own clock until then)
+        time.sleep(a.settle)
         if a.stream:
             br.write((1 << n) - 1, bytes([P.CMD_STREAM_START]))
         interval_us = br.links[0].interval_ms * 1000

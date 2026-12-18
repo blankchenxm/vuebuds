@@ -21,7 +21,7 @@ this computer, no bridge; board UUIDs as for direct_test.py (boards.local.json).
                                 [--check 30] [--rtt]
       Both boards get a T0 for the same moment of this computer's clock (from R_TIME), ring on the
       board's clock for --seconds; offsets sampled every 30 s (drift per board, how soon the two
-      grids drift 10 ms apart); then --pairs times a pair "nearest to 5 s ago" from the ring (time
+      grids drift 10 ms apart); then --pairs times a pair "nearest to 5 s ago" (--pair-ago) from the ring (time
       to both frames, left / right capture difference on this computer's clock) and --check frames
       per board by time (nearest frame within half a period; with --rtt, CRC against the board's
       "[ring] stored" log line read over J-Link without a reset).
@@ -265,7 +265,7 @@ def fit(points):
     return my - b * mx, b
 
 
-async def run_ring3(names, period, seconds, pairs, checks, out, use_rtt):
+async def run_ring3(names, period, seconds, pairs, checks, out, use_rtt, pair_ago=5.0, pair_jitter=2.0):
     rtts = []
     if use_rtt:
         import devtools
@@ -332,7 +332,7 @@ async def run_ring3(names, period, seconds, pairs, checks, out, use_rtt):
         # pairs out of the ring
         pr = []
         for i in range(pairs):
-            tm = time.monotonic() - 5.0 - random.uniform(0, 2)
+            tm = time.monotonic() - pair_ago - random.uniform(0, pair_jitter)
             m1 = time.monotonic()
             got = await asyncio.gather(*(fetch_one(l, protocol.fetch_nearest_command(
                 int(tm * 1e6 + drift[l.name]["fit"][0] + drift[l.name]["fit"][1] * tm))) for l in links))
@@ -440,6 +440,9 @@ def main():
     p.add_argument("--seconds", type=float, default=300.0)
     p.add_argument("--pairs", type=int, default=10)
     p.add_argument("--check", type=int, default=30)
+    p.add_argument("--pair-ago", type=float, default=5.0, help="pairs: s before now (+ 0..--pair-jitter); a small "
+                   "ring (Alif, 847 KB in RAM: ~3.5 s of VGA JPEG) needs ~1")
+    p.add_argument("--pair-jitter", type=float, default=2.0)
     p.add_argument("--rtt", action="store_true", help="read the boards' RTT over J-Link (CRC check)")
     p.add_argument("--format", choices=["jpeg85", "raw"], default="raw", help="what the ring stores (0xB3); raw frames "
                    "are fetched as JPEG q85 (firmware default 0xBD 2 85) unless --fetch-raw")
@@ -461,7 +464,8 @@ def main():
     else:
         STORE_FORMAT[0] = RAW if a.format == "raw" else JPEG85
         FETCH_RAW[0] = a.fetch_raw
-        result["ring3"], ws = asyncio.run(run_ring3(a.board, a.period, a.seconds, a.pairs, a.check, out, a.rtt))
+        result["ring3"], ws = asyncio.run(run_ring3(a.board, a.period, a.seconds, a.pairs, a.check, out, a.rtt,
+                                                    a.pair_ago, a.pair_jitter))
     result["windows"] += ws
     (out / "result.json").write_text(json.dumps(result, indent=1, default=str), "utf-8")
     show = json.loads(json.dumps(result, default=str))

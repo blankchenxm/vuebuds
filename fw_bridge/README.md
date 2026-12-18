@@ -107,6 +107,18 @@ This is a test for the USB-stick bridge.
     controller clock.~~ Fixed for hub #307 D0 (`src/clock_5340.c`: the network core clears the app core's RTC0 through
     IPC channel 4 when it starts its controller RTC, as the camera boards do). Not yet checked on the board.
 
+## Alif boards (INTERFACES D3, hub #307)
+
+- `0xBE <anchor u64>` once a second to each ready board, as the bridge's first packet of the connection event at
+  that anchor (sent >= 1 ms after the previous anchor, >= 3 ms before this one, no other write since), and only
+  when the board sent no notification for 200 ms: writes arriving while an Alif board sends notifications
+  sometimes stop its ROM controller (see `fw_alif/README.md`). nRF boards ignore `0xBE`.
+- `0xB5` is not sent to public addresses (the Alif boards); the nRF boards use random static addresses.
+- PC -> bridge `A [slot][token u32]`: `0xBB <token>` in a known event; answer `A [token u32][anchor u64][ok u8]`
+  (`host/bridge.py` `anchored_time()`, `fw_bridge/tools/anchored_test.py`).
+- After flashing the bridge the Mac sometimes keeps the NCM data interface off ("USB configuration is not
+  enabled" on VCOM1); resetting the DK again fixes it, 12-17 once only after 4 resets 30 s apart.
+
 ## Known
 
 - RTT shows `udc: Failed to allocate net_buf 4095` while Windows enumerates the port; the port works.
