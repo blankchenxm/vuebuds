@@ -13,6 +13,7 @@
  * Kept from hub #300 for camera test runs, before the first picture only (cam.c):
  *   0xE0 w d p i n [g]  camera run, result in RTT and a reply (type 0xE0)
  *   0xE1 d / 0xE2 rh rl v / 0xE3 / 0xE4 wh wl   XVCLK divider / extra register writes / clear / CPI line width
+ *   0xE5        XSLEEP / XSHUTDOWN wiring check (hub #307 step 0), result in RTT
  */
 #include <string.h>
 
@@ -34,6 +35,7 @@
 #include "cam.h"
 
 extern void cameraReleaseForTest(void);  // camera_alif.c
+extern void cameraPinCheck(void);        // camera_alif.c: 0xE5 XSLEEP / XSHUTDOWN check
 
 static bool streaming;
 static bool streamPaused;
@@ -85,7 +87,7 @@ static void logRun(const cam_run_t *r, const cam_result_t *s)
 static bool testCommand(const ble_command_t *cmd)
 {
 	uint8_t c = cmd->data[0];
-	if (c < 0xE0 || c > 0xE4) {
+	if (c < 0xE0 || c > 0xE5) {
 		return false;
 	}
 	if (snapshotActive() || streaming || cameraModelId() != 0) {
@@ -111,6 +113,9 @@ static bool testCommand(const ble_command_t *cmd)
 			camOk = camStart(d[1], &id) == 0;
 			NRF_LOG_RAW_INFO("[E1] XVCLK divider %u, model ID 0x%04x\n", d[1], id);
 		}
+		break;
+	case 0xE5:
+		cameraPinCheck();
 		break;
 	case 0xE2:
 		if (cmd->len >= 4) {

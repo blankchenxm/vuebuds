@@ -9,6 +9,7 @@ Several commands in one connection: separate them with "," (e.g. `run 0 8 0x21 0
 The board advertises as "mustardA" (the V3 tools look for mustardL / mustardR).
 """
 import asyncio
+import os
 import pathlib
 import struct
 import sys
@@ -18,7 +19,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2] / "host"))
 import protocol  # noqa: E402
 from bleak import BleakClient, BleakScanner  # noqa: E402
 
-NAME = "mustardA"
+NAME = os.environ.get("ALIF_NAME", "mustardA")  # hub #307 builds: mustardL / mustardR
 RESULT = struct.Struct("<iIIIIIBBxxI")  # cam_result_t (fw_alif/src/cam.h)
 RESULT_FIELDS = ("status", "frames_ok", "frames_err", "first_ms", "period_us", "bytes", "or_all", "and_all",
                  "pattern_errors")
@@ -127,6 +128,8 @@ async def main(argv):
             elif op == "mclk":
                 await write([0xE1, num(args[0])])
                 await asyncio.sleep(0.5)
+            elif op == "raw":  # any control command, e.g. raw 0xE5
+                await write([num(a) for a in args])
             elif op == "sleep":
                 await asyncio.sleep(float(args[0]))
             else:

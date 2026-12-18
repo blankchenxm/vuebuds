@@ -158,12 +158,16 @@ uint64_t cameraFrameStartUs(void)
 
 /* ---- capture ---- */
 
+/* Given by arm(): the thread dequeues only frames the picture flow asked for, so the 0xE0 test runs
+ * (cam.c camRun, its own dequeue) keep theirs. */
+static K_SEM_DEFINE(m_armSem, 0, 1);
+
 static void captureThread(void *a, void *b, void *c)
 {
 	for (;;) {
+		k_sem_take(&m_armSem, K_FOREVER);
 		struct video_buffer *vb = NULL;
-		if (video_dequeue(vdev, VIDEO_EP_OUT, &vb, K_FOREVER) || !vb) {
-			continue;
+		while (video_dequeue(vdev, VIDEO_EP_OUT, &vb, K_FOREVER) || !vb) {
 		}
 		m_armed = false;
 		m_done = vb;
@@ -194,6 +198,7 @@ static void arm(void)
 	m_buf->bytesused = 0;
 	m_arm_us = timesyncLocalUs();
 	m_armed = true;
+	k_sem_give(&m_armSem);
 	video_enqueue(vdev, VIDEO_EP_OUT, m_buf);
 	int err = video_stream_start(vdev);  // snapshot mode, waits for VSYNC; stops itself after the frame
 	if (err) {
@@ -305,6 +310,55 @@ void cameraInit(void)
 	aeLimitAfterInit();
 	NRF_LOG_RAW_INFO("[camera] HM0360 %ux%u, PCLK %u Hz, line %u ns, test pattern 0x%02x, AE ceiling %u lines\n",
 			 CAM_W, CAM_H, CAM_PCLK_HZ, LINE_NS, CAM_PATTERN, AE_BOOT_LINES);
+}
+
+/* hub #307 step 0: are XSLEEP / XSHUTDOWN really wired? (test command 0xE5, before the first picture)
+ * XSHUTDOWN low -> the sensor must not answer on I2C; XSLEEP high / low / high -> VSYNC (P0_6, read at the
+ * pad through gpio0's input register) must run / stop / run again. Ends asleep with MCLK off, as after a picture. */
+#define VSYNC_IN_REG (DT_REG_ADDR(DT_NODELABEL(gpio0)) + 0x50)  // DesignWare GPIO EXT_PORTA
+#define VSYNC_IN_BIT BIT(6)
+
+static uint32_t countVsync(uint32_t ms)
+{
+	uint32_t n = 0, last = sys_read32(VSYNC_IN_REG) & VSYNC_IN_BIT;
+	int64_t end = k_uptime_get() + ms;
+	while (k_uptime_get() < end) {
+		uint32_t v = sys_read32(VSYNC_IN_REG) & VSYNC_IN_BIT;
+		n += v && !last;
+		last = v;
+	}
+	return n;
+}
+
+void cameraPinCheck(void)
+{
+	uint8_t v;
+	mclk(true);
+	k_msleep(5);
+	hardwareReset();
+	int okHigh = camRegRead(0x0000, &v);
+	gpio_pin_set_raw(gpioXshutdown, XSHUTDOWN_PIN, 0);
+	k_msleep(XSHUTDOWN_LOW_MS);
+	int errLow = camRegRead(0x0000, &v);
+	NRF_LOG_RAW_INFO("[pins] XSHUTDOWN high: I2C %d; low: I2C %d -> %s\n", okHigh, errLow,
+			 !okHigh && errLow ? "OK (sensor held in reset)" : "NOT OK");
+	cameraInit();  // pulses XSHUTDOWN again and loads the tables
+	if (!m_inited) {
+		NRF_LOG_RAW_INFO("[pins] camera did not start, XSLEEP not checked\n");
+		return;
+	}
+	cameraSensorStream();
+	uint32_t a = countVsync(300);
+	xsleep(false);
+	k_msleep(60);  // let the current frame end
+	uint32_t b = countVsync(300);
+	xsleep(true);
+	uint32_t c = countVsync(300);
+	xsleep(false);
+	k_msleep(60);
+	mclk(false);
+	NRF_LOG_RAW_INFO("[pins] VSYNC edges in 300 ms: XSLEEP high %u, low %u, high again %u -> %s\n", a, b, c,
+			 a && !b && c ? "OK" : (a ? "NOT OK" : "VSYNC not readable at the pad"));
 }
 
 uint8_t cameraState(void)
