@@ -161,6 +161,10 @@ uint64_t cameraFrameStartUs(void)
 /* Given by arm(): the thread dequeues only frames the picture flow asked for, so the 0xE0 test runs
  * (cam.c camRun, its own dequeue) keep theirs. */
 static K_SEM_DEFINE(m_armSem, 0, 1);
+#ifndef CAM_WAKE_SKIP
+#define CAM_WAKE_SKIP 0  // frames dropped after each arm (build option, -DEXTRA_DEFINES=CAM_WAKE_SKIP=n)
+#endif
+static volatile uint8_t m_skipLeft;
 
 static void captureThread(void *a, void *b, void *c)
 {
@@ -169,6 +173,18 @@ static void captureThread(void *a, void *b, void *c)
 		struct video_buffer *vb = NULL;
 		while (video_dequeue(vdev, VIDEO_EP_OUT, &vb, K_FOREVER) || !vb) {
 		}
+#if CAM_WAKE_SKIP > 0
+		/* Experiment (hub #308 brightness swings): let the sensor's auto exposure see CAM_WAKE_SKIP frames
+		 * after a wake before the one that is kept. */
+		if (m_skipLeft) {
+			m_skipLeft--;
+			vb->bytesused = 0;
+			video_enqueue(vdev, VIDEO_EP_OUT, vb);
+			video_stream_start(vdev);
+			k_sem_give(&m_armSem);
+			continue;
+		}
+#endif
 		m_armed = false;
 		m_done = vb;
 		m_stats.frame++;
@@ -198,6 +214,7 @@ static void arm(void)
 	m_buf->bytesused = 0;
 	m_arm_us = timesyncLocalUs();
 	m_armed = true;
+	m_skipLeft = CAM_WAKE_SKIP;
 	k_sem_give(&m_armSem);
 	video_enqueue(vdev, VIDEO_EP_OUT, m_buf);
 	int err = video_stream_start(vdev);  // snapshot mode, waits for VSYNC; stops itself after the frame
