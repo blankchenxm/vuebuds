@@ -305,6 +305,24 @@ void bleInit(void)
   advertise();
 }
 
+/* hub #307 E6 (fw_alif only; nRF builds never call it): restart only the Bluetooth controller after the Alif
+ * ROM controller stopped answering. bt_disable() sends no HCI command (the connection is dropped as
+ * disconnected on the host side) and the HCI driver powers ES0 down; bt_enable() starts it again. The clock,
+ * time sync and the ring are untouched. */
+int bleRestartController(void)
+{
+  int err = bt_disable();
+  if (err) {
+    return err;
+  }
+  err = bt_enable(NULL);
+  if (err) {
+    return err;
+  }
+  advertise();
+  return 0;
+}
+
 uint32_t bleConnection(void)
 {
   return m_connId;

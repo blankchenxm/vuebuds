@@ -57,6 +57,7 @@ typedef struct {
   // INTERFACES D3 (Alif boards): 0xBE / 'A' writes timed right after an anchor report.
   struct k_work_delayable anchored;
   uint64_t lastWriteUs;     // bridge time of this bridge's last other write to the link
+  uint64_t lastNotifyUs;    // bridge time of the board's last notification
   uint64_t nextAnchorRefUs;  // next 0xBE due (bridge time)
   bool tokenPending;        // 'A' from the PC: 0xBB <token> in a known event
   uint32_t token;
@@ -73,6 +74,10 @@ static struct k_spinlock anchorLock;
 #define CMD_ANCHOR 0xBE          // INTERFACES D3: [cmd][anchor us u64] = "this packet goes out at this anchor"
 #define CMD_TIME 0xBB            // INTERFACES C2: [cmd][token u32] -> R_TIME
 #define ANCHOR_REF_PERIOD_US 1000000u
+/* hub #307 E6: no 0xBE while the board is sending (a notification less than this long ago). A write arriving
+ * while an Alif board streams sometimes stops its ROM controller for good: with 0xBE once a second 3-7 such
+ * stalls per board in 5 min of two-board streaming, without it 0 (12-17). The board keeps its fit meanwhile. */
+#define ANCHOR_REF_QUIET_US 200000u
 #define ANCHORED_AFTER_US 1000u   // write at least this long after the anchor report's event ...
 #define ANCHORED_BEFORE_US 3000u  // ... and at least this long before the next event
 
@@ -143,6 +148,7 @@ static uint8_t onNotify(struct bt_conn *conn, struct bt_gatt_subscribe_params *p
   }
   s->packets++;
   s->bytes += length;
+  centralNowUs(&s->lastNotifyUs);
   usbSendFrame(FRAME_NOTIFY, i, data, length);
   return BT_GATT_ITER_CONTINUE;
 }
@@ -264,7 +270,9 @@ static bool onVendorEvent(struct net_buf_simple *buf)
     slots[i].anchorUs = evt->anchor_point_us;
     slots[i].anchorCounter = evt->event_counter;
     k_spin_unlock(&anchorLock, key);
-    if (slots[i].ready && (slots[i].tokenPending || evt->anchor_point_us >= slots[i].nextAnchorRefUs)) {
+    if (slots[i].ready && (slots[i].tokenPending || (evt->anchor_point_us >= slots[i].nextAnchorRefUs &&
+                                                     evt->anchor_point_us >= slots[i].lastNotifyUs +
+                                                                             ANCHOR_REF_QUIET_US))) {
       k_work_schedule(&slots[i].anchored, K_NO_WAIT);
     }
   }
@@ -301,7 +309,13 @@ static void sendReferences(struct k_work *work)
 {
   for (int i = 0; i < CENTRAL_SLOTS; i++) {
     if (slots[i].ready) {
-      writeTimed(i, CMD_TIME_REFERENCE, NULL);
+      /* hub #307 E6: not to the Alif boards (public address; the nRF boards use random static ones). They
+       * ignore 0xB5 (bridge time from 0xBE), and a write arriving while one sends notifications sometimes
+       * stops its ROM controller: with 0xB5 every 5 s 1 such stall in 10 min of two-board ring + fetch,
+       * without it 0 in 20 min (12-17). */
+      if (slots[i].addr.type != BT_ADDR_LE_PUBLIC) {
+        writeTimed(i, CMD_TIME_REFERENCE, NULL);
+      }
       if (!slots[i].clockChecked) {
         slots[i].clockChecked = true;
         clockCheck(i);

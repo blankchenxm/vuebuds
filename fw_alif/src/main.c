@@ -138,36 +138,42 @@ static void e8Request(struct k_work *w)
 }
 static K_WORK_DEFINE(e8Work, e8Request);
 
-/* hub #307 E6: recovery when the Alif ROM controller stops completing notifications (seen through the nRF5340
- * bridge, 2 of 8 streams; and every time after the central rejected a connection parameter request). First
- * stalled packet (ble.c, 2 s without a free slot) on a connection: disconnect, so the central reconnects. Still
- * that connection 5 s later (the controller does not answer): reboot. A fatal error (e.g. the host's "Controller
- * unresponsive" assert) also reboots instead of halting. The reason is kept over the reboot and logged at boot. */
-#define RECOVER_MAGIC_STALL 0x5354414cu  // "STAL"
-#define RECOVER_MAGIC_FATAL 0x4641544cu  // "FATL"
-static __noinit uint32_t m_recoverMark[2];
+/* hub #307 E6: recovery when the Alif ROM controller stops completing notifications and then answers no HCI
+ * command (through the nRF5340 bridge, about once in 5 min of ring + fetch; and every time after the central
+ * rejected a connection parameter request). First stalled packet on a connection (ble.c, 2 s without a free
+ * slot): restart only the controller (bleRestartController(): bt_disable / bt_enable, ES0 powered down and up)
+ * from its own thread; ring, clock and time sync stay. Disconnecting does not help (the controller never
+ * answers the command). Still that connection 20 s later, or the restart failed: reboot. A fatal error (e.g.
+ * the host's "Controller unresponsive" assert) also reboots instead of halting. sys_reboot() is the SE's
+ * whole-SoC reset (both types on the Balletto); NVIC_SystemReset() is not used: on the M55-HE it left the core
+ * and its debug port dead until an SE reset (12-17). */
 static uint32_t m_stallConn;
+static uint32_t m_restarts;
+static K_SEM_DEFINE(restartSem, 0, 1);
 
 static void stallRebootCheck(struct k_timer *t)
 {
 	if (m_stallConn && bleConnection() == m_stallConn) {
-		m_recoverMark[0] = RECOVER_MAGIC_STALL;
-		m_recoverMark[1] = m_stallConn;
 		sys_reboot(SYS_REBOOT_COLD);
 	}
 }
 static K_TIMER_DEFINE(stallTimer, stallRebootCheck, NULL);
 
-static void stallDisconnectOne(struct bt_conn *conn, void *data)
+static void restartThread(void *a, void *b, void *c)
 {
-	int err = bt_conn_disconnect(conn, BT_HCI_ERR_REMOTE_USER_TERM_CONN);
-	NRF_LOG_RAW_INFO("%08d [main] stalled: disconnect -> %d\n", systemTimeGetMs(), err);
+	for (;;) {
+		k_sem_take(&restartSem, K_FOREVER);
+		uint32_t t0 = systemTimeGetMs();
+		int err = bleRestartController();
+		m_restarts++;
+		NRF_LOG_RAW_INFO("%08d [main] Bluetooth controller restarted (%d) in %u ms, %u since boot\n",
+				 systemTimeGetMs(), err, systemTimeGetMs() - t0, m_restarts);
+		if (err) {
+			sys_reboot(SYS_REBOOT_COLD);
+		}
+	}
 }
-static void stallDisconnect(struct k_work *w)
-{
-	bt_conn_foreach(BT_CONN_TYPE_LE, stallDisconnectOne, NULL);
-}
-static K_WORK_DEFINE(stallWork, stallDisconnect);
+K_THREAD_DEFINE(restartTid, 2048, restartThread, NULL, NULL, NULL, K_PRIO_PREEMPT(2), 0, 0);
 
 void bleNotifyStalled(uint32_t count)
 {
@@ -176,29 +182,17 @@ void bleNotifyStalled(uint32_t count)
 		return;  // already recovering this connection
 	}
 	m_stallConn = conn;
-	NRF_LOG_RAW_INFO("%08d [main] notifications stalled on connection %u: disconnecting (reboot in 5 s if that "
-			 "does not happen)\n", systemTimeGetMs(), conn);
-	k_timer_start(&stallTimer, K_SECONDS(5), K_NO_WAIT);
-	k_work_submit(&stallWork);
+	NRF_LOG_RAW_INFO("%08d [main] notifications stalled on connection %u: restarting the controller (reboot "
+			 "in 20 s if that does not end it)\n", systemTimeGetMs(), conn);
+	k_timer_start(&stallTimer, K_SECONDS(20), K_NO_WAIT);
+	k_sem_give(&restartSem);
 }
 
 void k_sys_fatal_error_handler(unsigned int reason, const struct arch_esf *esf)
 {
+	ARG_UNUSED(reason);
 	ARG_UNUSED(esf);
-	m_recoverMark[0] = RECOVER_MAGIC_FATAL;
-	m_recoverMark[1] = reason;
 	sys_reboot(SYS_REBOOT_COLD);
-}
-
-static void logRecovery(void)
-{
-	if (m_recoverMark[0] == RECOVER_MAGIC_STALL) {
-		NRF_LOG_RAW_INFO("[main] rebooted: notifications stalled on connection %u and the disconnect did not "
-				 "happen (hub #307 E6)\n", m_recoverMark[1]);
-	} else if (m_recoverMark[0] == RECOVER_MAGIC_FATAL) {
-		NRF_LOG_RAW_INFO("[main] rebooted after fatal error %u (hub #307 E6)\n", m_recoverMark[1]);
-	}
-	m_recoverMark[0] = 0;
 }
 
 static void logRun(const cam_run_t *r, const cam_result_t *s)
@@ -409,7 +403,6 @@ static void processEvent(event_t event)
 int main(void)
 {
 	NRF_LOG_RAW_INFO("%08d [mustard] booting... (Alif %s, hub #307)\n", systemTimeGetMs(), CONFIG_BOARD_TARGET);
-	logRecovery();
 	holdEnbufLow();
 	bleInit();
 	cameraProbe();

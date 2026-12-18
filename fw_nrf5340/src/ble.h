@@ -55,6 +55,7 @@ bool bleSendReply(uint8_t type, const void *data, uint16_t len);
 bool bleSendReplyFill(uint8_t type, const void *data, uint16_t len, void (*fill)(uint8_t *packet));
 /* Number of the current connection since boot (1, 2, ...), 0 while disconnected. Work queued for one
  * connection is dropped when this changes (a disconnect does not reboot the board, hub #124). */
+int bleRestartController(void);  // fw_alif only (hub #307 E6)
 uint32_t bleConnection(void);
 /* 0xBB: called on the BT RX thread with the token and the local time (RTC0 us) the write arrived. */
 void bleSetTimeRequestHandler(void (*handler)(uint32_t token, uint64_t rx_us));

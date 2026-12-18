@@ -32,7 +32,8 @@ extern uint64_t cameraFrameStartUs(void);  // camera_alif.c
 #define D3_WINDOW_US 30000000ull  // fit over the last 30 s of 0xBE (one a second)
 #define D3_MIN_SAMPLES 4
 #define D3_LATE_US 3000           // more than this above the lowest residual: late (retransmitted), dropped
-#define D3_JUMP_US 50000          // a sample this far off the fit: the bridge restarted (its clock starts at 0)
+#define D3_JUMP_US 50000          // samples this far off the fit ...
+#define D3_JUMP_IN_ROW 3          // ... this many in a row: the bridge restarted (its clock starts at 0)
 
 static uint8_t m_generation;
 static bool m_b5Logged;
@@ -55,6 +56,7 @@ static d3_sample_t m_samples[D3_SAMPLES];
 static uint8_t m_count, m_next;
 static d3_fit_t m_fit;
 static uint32_t m_anchors;
+static uint8_t m_farInRow;
 
 static double fitOff(const d3_fit_t *f, uint64_t local)
 {
@@ -129,11 +131,18 @@ static void anchorSample(uint64_t anchor_us, uint64_t rx_us)
 	uint64_t local = rx_us - D3_RX_LATENCY_US;
 	int64_t off = (int64_t)(local - anchor_us);
 	k_spinlock_key_t key = k_spin_lock(&m_lock);
-	bool jump = m_fit.valid && fabs((double)off - fitOff(&m_fit, local)) > D3_JUMP_US;
-	if (jump) {
+	bool far = m_fit.valid && fabs((double)off - fitOff(&m_fit, local)) > D3_JUMP_US;
+	bool jump = false;
+	if (far && ++m_farInRow < D3_JUMP_IN_ROW) {
+		k_spin_unlock(&m_lock, key);
+		return;  // one 0xBE held up (retransmissions) is not a bridge restart: dropped
+	}
+	if (far) {
+		jump = true;
 		m_count = 0;  // earlier samples are on the old bridge clock
 		m_generation++;
 	}
+	m_farInRow = 0;
 	m_samples[m_next] = (d3_sample_t){.local = local, .off = off};
 	m_next = (m_next + 1) % D3_SAMPLES;
 	m_count = MIN(m_count + 1, D3_SAMPLES);
