@@ -58,6 +58,8 @@ bool bleSendReplyFill(uint8_t type, const void *data, uint16_t len, void (*fill)
 uint32_t bleConnection(void);
 /* 0xBB: called on the BT RX thread with the token and the local time (RTC0 us) the write arrived. */
 void bleSetTimeRequestHandler(void (*handler)(uint32_t token, uint64_t rx_us));
+/* INTERFACES D3: 0xBE <anchor> from the bridge (Alif boards), with the time it arrived (as 0xBB). */
+void bleSetAnchorHandler(void (*handler)(uint64_t anchor_us, uint64_t rx_us));
 /* A reply that goes out between two packets of a frame: pending() is checked after every frame
  * packet and send() then sends it (with the data channel held). */
 void bleSetPriorityReply(bool (*pending)(void), void (*send)(void));

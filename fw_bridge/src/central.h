@@ -15,6 +15,7 @@
 #define FRAME_WRITE  'W'  // payload: int8 result of a control write (0 = queued)
 #define FRAME_TIME   'Q'  // payload: token u32, bridge time u64 (us, controller clock), ok u8 (always 1)
 #define FRAME_TIMED  'T'  // payload: command u8, T u64 (us, bridge time; 0 = not sent, no anchor yet)
+#define FRAME_ANCHORED 'A' // payload: token u32, anchor u64 (us, bridge time, 0 = not sent), ok u8 (INTERFACES D3)
 
 enum {
   CENTRAL_DISCONNECTED = 0,
@@ -49,6 +50,9 @@ void centralTimedWrite(uint8_t mask, uint16_t delay_ms, uint8_t cmd);
 
 /* Bridge time (the controller clock the anchor points use), us, from the bridge's boot. */
 bool centralNowUs(uint64_t *us);
+/* 'A' [slot u8][token u32] from the PC (INTERFACES D3): 0xBB <token> to that board as the first packet of a
+ * known connection event; FRAME_ANCHORED gives that event's anchor. */
+void centralAnchoredTime(uint8_t slot, uint32_t token);
 /* 'Q' [token u32] from the PC: reply FRAME_TIME at once (PC <-> bridge clock, INTERFACES C1). */
 void centralTimeReply(uint32_t token);
 
