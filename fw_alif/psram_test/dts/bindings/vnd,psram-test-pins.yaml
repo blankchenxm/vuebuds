@@ -1,0 +1,4 @@
+# Holder node for the PSRAM test: a pinctrl state and the OSPI clock, no driver.
+description: PSRAM test pin and clock holder (no driver)
+compatible: "vnd,psram-test-pins"
+include: [base.yaml, pinctrl-device.yaml]

@@ -1,0 +1,53 @@
+/*
+ * PSRAM test on the SK-B1 (hub #307): APS6404L-SQRH (1.8 V) wired to J13 like the earclip core board:
+ *   CE# P7_2 (OSPI0_SS0_C), SCLK P7_0 (OSPI0_SCLK_C), SIO0-3 P6_0-P6_3 (OSPI0_D0-D3_C), VDD V_1V8_R.
+ * RXDS is not wired (on the core board P2_3 is the camera clock). P5-P8 on the SK-B1 are 1.8 V IO.
+ * cam_mclk_pins: P2_3 as LP-CAM XVCLK for the "camera clock running" pass.
+ */
+/ {
+	psram_pins: psram-pins {
+		compatible = "vnd,psram-test-pins";
+		pinctrl-0 = <&pinctrl_psram_c>;
+		pinctrl-names = "default";
+		clocks = <&clockctrl ALIF_OSPI_CLK>;
+	};
+
+	cam_mclk_pins: cam-mclk-pins {
+		compatible = "vnd,psram-test-pins";
+		pinctrl-0 = <&pinctrl_cam_mclk>;
+		pinctrl-names = "default";
+	};
+};
+
+&pinctrl {
+	pinctrl_psram_c: pinctrl_psram_c {
+		group0 {
+			pinmux = <PIN_P7_0__OSPI0_SCLK_C>,
+				 <PIN_P7_2__OSPI0_SS0_C>;
+			read-enable = <0x0>;
+			drive-strength = <8>;
+			slew-rate = <0x1>;
+		};
+		group1 {
+			pinmux = <PIN_P6_0__OSPI0_D0_C>,
+				 <PIN_P6_1__OSPI0_D1_C>,
+				 <PIN_P6_2__OSPI0_D2_C>,
+				 <PIN_P6_3__OSPI0_D3_C>;
+			read-enable = <0x1>;
+			drive-strength = <8>;
+			slew-rate = <0x1>;
+		};
+	};
+
+	pinctrl_cam_mclk: pinctrl_cam_mclk {
+		group0 {
+			pinmux = <PIN_P2_3__LPCAM_XVCLK_B>;
+			read-enable = <0x1>;
+		};
+	};
+};
+
+/* No Bluetooth here: keep the AHI trace UART off the camera pins P4_1 / P4_2. */
+&uart_ahi {
+	status = "disabled";
+};
