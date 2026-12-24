@@ -93,7 +93,7 @@ struct result {
 	uint8_t id[8];
 	uint32_t g1ok;
 	uint32_t g2Errs, g2BitMask;
-	struct freqResult g3[5], g4[5];
+	struct freqResult g3[5], g4[5]; /* up to 5 clocks */
 	uint32_t g4ClockHighs; /* of 1000 reads of P2_3 */
 	uint32_t timeouts, recoveries, longBursts;
 	uint32_t txFifoDepth;
@@ -551,7 +551,7 @@ static void g2(void)
  * whether RX_SAMPLE_DLY has any effect with RXDS off. All at 10 MHz. */
 static const uint8_t bigRsd[] = {0, 4, 8, 12, 16, 24, 32, 48, 64, 96, 128, 192, 255};
 
-static void diag(void)
+static __unused void diag(void)
 {
 	printk("\n[D] diagnostics, 10 MHz\n");
 	/* TX FIFO depth: measured on 12-23 by filling it with no slave selected (TXFLR 256, TXFTLR.TXFTHR 8 bits).
@@ -640,7 +640,7 @@ static const uint8_t padFast[] = {0, 1, 0, 1, 0, 1, 0, 1};
 static const uint16_t padMa[] = {2, 4, 8, 12};
 
 /* 10 MHz: 64 KB quad write / read and 4 KB single write / read per setting, ID check every 4 KB */
-static int padSweep(void)
+static __unused int padSweep(void)
 {
 	printk("\n[P] pad drive / slew at 10 MHz (64 KB quad + 4 KB single each)\n");
 	setClock(16, 0);
@@ -679,7 +679,81 @@ static int padSweep(void)
 	return best;
 }
 
+/* Retest diagnosis (12-24): which side of quad fails, and on which data line. 10 MHz.
+ * Patterns 0x11 / 0x22 / 0x44 / 0x88 put a 1 on one SIO line only in quad mode (nibble bit n = SIOn). */
+static void lineMask(uint32_t mask, char *out)
+{
+	uint32_t m = (mask | (mask >> 4)) & 0xf;
+	for (int i = 0; i < 4; i++) {
+		out[i] = (m & BIT(i)) ? ('0' + i) : '-';
+	}
+	out[4] = 0;
+}
+
+static void quadSides(void)
+{
+	/* toggling on every nibble (bit n of a nibble = SIOn): SIO0 only, SIO1 only, SIO3 only, SIO0+1, SIO2+3,
+	 * all four, then the old static line patterns and 5a a5 0f f0 */
+	static const uint8_t lines[][4] = {{0x10, 0x10, 0x10, 0x10}, {0x20, 0x20, 0x20, 0x20}, {0x80, 0x80, 0x80, 0x80},
+					   {0x30, 0x30, 0x30, 0x30}, {0xc0, 0xc0, 0xc0, 0xc0}, {0xf0, 0xf0, 0xf0, 0xf0},
+					   {0x0f, 0x0f, 0x0f, 0x0f}, {0x5a, 0xa5, 0x0f, 0xf0}, {0x11, 0x11, 0x11, 0x11},
+					   {0x88, 0x88, 0x88, 0x88}};
+	char ln[5];
+	printk("\n[Q] quad write vs quad read, 10 MHz, 1 KB per pattern (bad SIO lines from the error bits)\n");
+	setClock(16, 0);
+	for (int side = 0; side < 2; side++) {
+		uint32_t totalMask = 0, total = 0;
+		for (unsigned p = 0; p < ARRAY_SIZE(lines); p++) {
+			uint32_t addr = 0x500000 + side * 0x10000 + p * 1024;
+			memcpy(m_fixed, lines[p], 4);
+			m_fixedN = 4;
+			resetCounts();
+			m_logged = MAX_LOGGED - 3;
+			for (uint32_t off = 0; off < 1024; off += 4) {
+				for (uint32_t i = 0; i < 4; i++) {
+					m_exp[i] = genFixed(addr + off + i);
+				}
+				if (side == 0) {
+					quadWriteMode(4);
+					quadWrite(addr + off, m_exp, 4);
+				} else {
+					writeSingle(addr + off, m_exp, 4);
+				}
+			}
+			for (uint32_t off = 0; off < 1024; off += 4) {
+				for (uint32_t i = 0; i < 4; i++) {
+					m_exp[i] = genFixed(addr + off + i);
+				}
+				if (side == 0) {
+					readSingle(0x03, addr + off, m_buf, 4);
+				} else {
+					quadReadMode(4);
+					quadRead(addr + off, m_buf, 4);
+				}
+				check(side ? "single-w quad-r" : "quad-w single-r", addr + off, m_exp, m_buf, 4);
+			}
+			lineMask(m_bitMask, ln);
+			printk("  %s pattern %02x%02x%02x%02x: %u / 1024 wrong, bits %02x, lines %s\n",
+			       side ? "single write, quad read" : "quad write, single read", lines[p][0], lines[p][1],
+			       lines[p][2], lines[p][3], m_errs, m_bitMask, ln);
+			total += m_errs;
+			totalMask |= m_bitMask;
+		}
+		lineMask(totalMask, ln);
+		psramResult.crossErrs[side ? 1 : 2] = total;
+		printk("  => %s: %u wrong in total, SIO lines involved %s\n",
+		       side ? "QUAD READ (single write)" : "QUAD WRITE (single read)", total, ln);
+	}
+	printk("  ID after: %s\n", idOk() ? "ok" : "BAD");
+}
+
+/* PSRAM_FULL_RUN: also 80 MHz, diagnostics, pad sweep and the camera-clock pass (12-23 runs 1-4).
+ * Default since the retest (hub #307 issuecomment-8013992545): RXDS off, 2 mA slow edges, 10 / 20 / 26.7 / 40 MHz. */
+#ifdef PSRAM_FULL_RUN
 static const uint32_t divs[] = {16, 8, 6, 4, 2};
+#else
+static const uint32_t divs[] = {16, 8, 6, 4};
+#endif
 
 static void g3(struct freqResult *res, const char *tag)
 {
@@ -830,6 +904,7 @@ int main(void)
 	sys_write32(0, AES + AES_CTRL); /* no XIP / decryption */
 
 	psramResult.firstDeadChunk = -1;
+#ifdef PSRAM_FULL_RUN
 	g1();
 	g2();
 	diag();
@@ -848,6 +923,14 @@ int main(void)
 	       psramResult.g4ClockHighs);
 	g3(psramResult.g4, "G4");
 	sys_write32(sys_read32(HE_CAMERA_PIXCLK) & ~1u, HE_CAMERA_PIXCLK);
+#else
+	setPads(0, false); /* 2 mA, slow edges: the best setting on 12-23 */
+	printk("[psram_test] retest: pads 2 mA slow slew, RXDS off\n");
+	g1();
+	g2();
+	quadSides();
+	g3(psramResult.g3, "G3");
+#endif
 
 	psramResult.done = 1;
 	for (;;) {
