@@ -95,7 +95,11 @@ struct result {
 	uint32_t g2Errs, g2BitMask;
 	struct freqResult g3[5], g4[5];
 	uint32_t g4ClockHighs; /* of 1000 reads of P2_3 */
-	uint32_t timeouts;
+	uint32_t timeouts, recoveries, longBursts;
+	uint32_t txFifoDepth;
+	uint32_t crossErrs[4];  /* 10 MHz, 256 B: single->single, single->quad, quad->single, quad->quad */
+	uint32_t rsdBigPass;    /* bit i: RSD bigRsd[i] passed at 10 MHz */
+	int32_t firstDeadChunk; /* 64 KB chunk after which the ID check first failed in the 10 MHz full write, -1 none */
 	uint32_t done;
 };
 struct result psramResult;
@@ -121,21 +125,31 @@ static uint32_t cycToNs(uint32_t c)
 	return (uint32_t)((uint64_t)c * 1000000000ull / CORE_HZ);
 }
 
+static bool m_timedOut; /* a transfer timed out: the FIFO may hold a partial burst, recover before going on */
+
 static bool waitIdle(void)
 {
 	uint32_t t0 = cyc();
 	while ((rd(R_SR) & (SR_BUSY | SR_TFE)) != SR_TFE) {
 		if (cyc() - t0 > TIMEOUT_CYC) {
 			psramResult.timeouts++;
+			m_timedOut = true;
 			return false;
 		}
 	}
 	return true;
 }
 
+static uint32_t m_mode[5]; /* last setMode() arguments, to restore after an ID check or a recovery */
+
 /* mode: standard or quad, TMOD, SPI_CTRLR0, frames to receive, FIFO entries before the transfer starts */
 static void setMode(uint32_t frf, uint32_t tmod, uint32_t spiCtrl, uint32_t rxFrames, uint32_t startLevel)
 {
+	m_mode[0] = frf;
+	m_mode[1] = tmod;
+	m_mode[2] = spiCtrl;
+	m_mode[3] = rxFrames;
+	m_mode[4] = startLevel;
 	wr(R_ENR, 0);
 	wr(R_CTRLR0, CTRLR0_IS_MST | CTRLR0_SPI_FRF(frf) | CTRLR0_TMOD(tmod) | CTRLR0_DFS8);
 	wr(R_CTRLR1, rxFrames ? rxFrames - 1 : 0);
@@ -223,6 +237,78 @@ static void quadReadMode(uint32_t n)
 }
 
 static uint32_t m_maxR, m_maxW;
+static uint32_t m_longBursts, m_longLogged;
+#define LONG_BURST_CYC 3200u /* 20 us */
+
+static void restoreMode(void)
+{
+	uint32_t m[5];
+	memcpy(m, m_mode, sizeof(m));
+	setMode(m[0], m[1], m[2], m[3], m[4]);
+}
+
+static void chipReset(void)
+{
+	uint32_t m[5];
+	memcpy(m, m_mode, sizeof(m));
+	/* reset enable / reset with the instruction on 4 lines (if the chip is in QPI mode), then on 1 line */
+	for (int i = 0; i < 2; i++) {
+		setMode(2, TMOD_TX, SPI_TRANS_TYPE(2) | SPI_INST_L(2), 0, 1);
+		wr(R_DR, i ? 0x99 : 0x66);
+		waitIdle();
+	}
+	k_busy_wait(100);
+	for (int i = 0; i < 2; i++) {
+		setMode(0, TMOD_TX, 0, 0, 1);
+		wr(R_DR, i ? 0x99 : 0x66);
+		waitIdle();
+	}
+	k_busy_wait(200);
+	memcpy(m_mode, m, sizeof(m));
+}
+
+static bool readSingle(uint8_t op, uint32_t addr, uint8_t *buf, uint32_t n);
+
+/* ID check on one line; restores the caller's mode */
+static bool idOk(void)
+{
+	uint32_t m[5];
+	uint8_t id[2] = {0};
+	memcpy(m, m_mode, sizeof(m));
+	readSingle(0x9F, 0, id, 2);
+	setMode(m[0], m[1], m[2], m[3], m[4]);
+	return id[0] == 0x0d && id[1] == 0x5d;
+}
+
+/* After a timeout: disabling the controller empties both FIFOs; reset the chip (it may have taken a data
+ * byte as a command), report whether it answers again, and go back to the caller's mode. */
+static void recover(const char *where, uint32_t addr)
+{
+	wr(R_ENR, 0);
+	m_timedOut = false;
+	bool before = idOk();
+	chipReset();
+	bool after = idOk();
+	m_timedOut = false;
+	psramResult.recoveries++;
+	if (psramResult.recoveries <= MAX_LOGGED) {
+		printk("  !! timeout in %s at 0x%06x: ID before reset %s, after reset %s\n", where, addr,
+		       before ? "ok" : "BAD", after ? "ok" : "BAD");
+	}
+	restoreMode();
+}
+
+static void noteBurst(uint32_t t, uint32_t addr, bool write)
+{
+	if (t > LONG_BURST_CYC) {
+		m_longBursts++;
+		psramResult.longBursts++;
+		if (m_longLogged < MAX_LOGGED) {
+			m_longLogged++;
+			printk("  long %s burst at 0x%06x: %u ns\n", write ? "write" : "read", addr, cycToNs(t));
+		}
+	}
+}
 
 static bool quadWrite(uint32_t addr, const uint8_t *buf, uint32_t n)
 {
@@ -235,6 +321,10 @@ static bool quadWrite(uint32_t addr, const uint8_t *buf, uint32_t n)
 	bool ok = waitIdle();
 	uint32_t t = cyc() - t0;
 	m_maxW = MAX(m_maxW, t);
+	noteBurst(t, addr, true);
+	if (!ok) {
+		recover("quad write", addr);
+	}
 	return ok;
 }
 
@@ -246,6 +336,10 @@ static bool quadRead(uint32_t addr, uint8_t *buf, uint32_t n)
 	bool ok = rxBytes(buf, n);
 	uint32_t t = cyc() - t0;
 	m_maxR = MAX(m_maxR, t);
+	noteBurst(t, addr, false);
+	if (!ok) {
+		recover("quad read", addr);
+	}
 	return ok;
 }
 
@@ -302,13 +396,17 @@ static void singleBlock(const char *name, uint32_t addr, uint32_t len, uint8_t (
 		for (uint32_t i = 0; i < n; i++) {
 			m_exp[i] = gen(addr + off + i);
 		}
-		writeSingle(addr + off, m_exp, n);
+		if (!writeSingle(addr + off, m_exp, n)) {
+			recover("single write", addr + off);
+		}
 	}
 	for (uint32_t off = 0; off < len; off += n) {
 		for (uint32_t i = 0; i < n; i++) {
 			m_exp[i] = gen(addr + off + i);
 		}
-		readSingle(0x03, addr + off, m_buf, n);
+		if (!readSingle(0x03, addr + off, m_buf, n)) {
+			recover("single read", addr + off);
+		}
 		check(name, addr + off, m_exp, m_buf, n);
 	}
 }
@@ -348,8 +446,9 @@ static void quadBlock(const char *name, uint32_t addr, uint32_t len, uint8_t (*g
 	}
 }
 
-/* whole chip: write everything, then read everything */
-static void fullChip(uint32_t seed, uint32_t bw, uint32_t br)
+/* whole chip: write everything (ID check after every 64 KB), then read everything */
+#define CHUNK (64u * 1024u)
+static void fullChip(uint32_t seed, uint32_t bw, uint32_t br, int32_t *deadChunk)
 {
 	m_seed = seed;
 	quadWriteMode(bw);
@@ -358,6 +457,15 @@ static void fullChip(uint32_t seed, uint32_t bw, uint32_t br)
 			m_exp[i] = hashByte(a + i, seed);
 		}
 		quadWrite(a, m_exp, bw);
+		if (((a + bw) % CHUNK) == 0 && !idOk()) {
+			if (deadChunk && *deadChunk < 0) {
+				*deadChunk = (int32_t)(a / CHUNK);
+			}
+			printk("  ID check failed after writing up to 0x%06x; resetting the chip\n", a + bw);
+			chipReset();
+			printk("  after reset: ID %s\n", idOk() ? "ok" : "BAD");
+			restoreMode();
+		}
 	}
 	quadReadMode(br);
 	for (uint32_t a = 0; a < PSRAM_SIZE; a += br) {
@@ -436,6 +544,139 @@ static void g2(void)
 	psramResult.g2Errs = m_errs;
 	psramResult.g2BitMask = m_bitMask;
 	printk("  %u errors (bits %02x) -> %s\n", m_errs, m_bitMask, m_errs ? "FAIL" : "PASS");
+}
+
+
+/* Diagnostics after the first run (12-23): FIFO depth, which direction the single-line shift is on, and
+ * whether RX_SAMPLE_DLY has any effect with RXDS off. All at 10 MHz. */
+static const uint8_t bigRsd[] = {0, 4, 8, 12, 16, 24, 32, 48, 64, 96, 128, 192, 255};
+
+static void diag(void)
+{
+	printk("\n[D] diagnostics, 10 MHz\n");
+	/* TX FIFO depth: measured on 12-23 by filling it with no slave selected (TXFLR 256, TXFTLR.TXFTHR 8 bits).
+	 * Writing past a full FIFO stalls the core's bus access for good, so the probe is not repeated here. */
+	psramResult.txFifoDepth = 256;
+	setClock(16, 0);
+	static const char *names[] = {"single->single", "single->quad", "quad->single", "quad->quad"};
+	for (int c = 0; c < 4; c++) {
+		uint32_t addr = 0x300000 + c * 0x1000;
+		m_seed = 0xc0ffee00u + c;
+		resetCounts();
+		m_logged = MAX_LOGGED - 3;
+		for (uint32_t off = 0; off < 256; off += 4) {
+			for (uint32_t i = 0; i < 4; i++) {
+				m_exp[i] = hashByte(addr + off + i, m_seed);
+			}
+			if (c < 2) {
+				writeSingle(addr + off, m_exp, 4);
+			} else {
+				quadWriteMode(4);
+				quadWrite(addr + off, m_exp, 4);
+			}
+		}
+		for (uint32_t off = 0; off < 256; off += 4) {
+			for (uint32_t i = 0; i < 4; i++) {
+				m_exp[i] = hashByte(addr + off + i, m_seed);
+			}
+			if (c == 0 || c == 2) {
+				readSingle(0x03, addr + off, m_buf, 4);
+			} else {
+				quadReadMode(4);
+				quadRead(addr + off, m_buf, 4);
+			}
+			check(names[c], addr + off, m_exp, m_buf, 4);
+		}
+		if (m_timedOut) {
+			recover(names[c], addr);
+		}
+		psramResult.crossErrs[c] = m_errs;
+		printk("  write %s read: %u / 256 bytes wrong (bits %02x)\n", names[c], m_errs, m_bitMask);
+	}
+
+	/* RX_SAMPLE_DLY far beyond one 100 ns clock: if all of these still pass, the delay isn't applied */
+	m_seed = 0xbeef0000u;
+	quadBlock("rsd", 0x110000, 4096, genHash, 16, 16, true);
+	printk("  RSD (SE 0):");
+	for (unsigned i = 0; i < ARRAY_SIZE(bigRsd); i++) {
+		setClock(16, bigRsd[i]);
+		resetCounts();
+		m_logged = MAX_LOGGED;
+		quadBlock("rsd", 0x110000, 4096, genHash, 16, 16, false);
+		if (m_errs == 0) {
+			psramResult.rsdBigPass |= BIT(i);
+		}
+		printk(" %u:%s", bigRsd[i], m_errs ? "x" : "ok");
+	}
+	printk("\n  RX_SAMPLE_DLY reads %08x after writing 255\n", rd(R_RX_SAMPLE_DLY));
+	setClock(16, 0);
+	printk("  ID after diagnostics: %s\n", idOk() ? "ok" : "BAD");
+}
+
+/* Pad settings (pinmux register bits 31:16, as the pinctrl driver wrote them on 12-23: 0x47 data, 0x46 SCLK/CE#):
+ * bit0 read enable, bit1 Schmitt, bit2 fast slew, bits 6:5 drive 2/4/8/12 mA. Try weaker / slower edges on the
+ * flying wires: overshoot or ringing on SCLK would give exactly the extra-clock bit shifts seen so far. */
+#define PINMUX 0x1A603000u
+static const uint8_t padPins[] = {48, 49, 50, 51, 56, 58}; /* P6_0-P6_3, P7_0, P7_2 */
+static void setPads(uint32_t driveCode, bool fast)
+{
+	for (unsigned i = 0; i < ARRAY_SIZE(padPins); i++) {
+		uint32_t a = PINMUX + padPins[i] * 4u;
+		uint32_t v = sys_read32(a);
+		uint32_t padv = (v >> 16) & 0xffff;
+		padv &= ~(0x60u | 0x04u);
+		padv |= (driveCode << 5) | (fast ? 0x04u : 0);
+		sys_write32((v & 0xffff) | (padv << 16), a);
+	}
+}
+
+struct padResult {
+	uint8_t drive, fast;
+	uint32_t errs, idFails;
+};
+struct padResult padResults[8];
+static const uint8_t padDrive[] = {0, 0, 1, 1, 2, 2, 3, 3};
+static const uint8_t padFast[] = {0, 1, 0, 1, 0, 1, 0, 1};
+static const uint16_t padMa[] = {2, 4, 8, 12};
+
+/* 10 MHz: 64 KB quad write / read and 4 KB single write / read per setting, ID check every 4 KB */
+static int padSweep(void)
+{
+	printk("\n[P] pad drive / slew at 10 MHz (64 KB quad + 4 KB single each)\n");
+	setClock(16, 0);
+	int best = -1;
+	for (unsigned v = 0; v < ARRAY_SIZE(padDrive); v++) {
+		setPads(padDrive[v], padFast[v]);
+		chipReset();
+		uint32_t idFails = 0;
+		resetCounts();
+		m_logged = MAX_LOGGED;
+		for (uint32_t a = 0x400000; a < 0x410000; a += 4096) {
+			m_seed = 0x9ad00000u + v;
+			quadBlock("pad", a, 4096, genHash, 16, 16, true);
+			if (!idOk()) {
+				idFails++;
+				chipReset();
+			}
+		}
+		m_seed = 0x9ad10000u + v;
+		singleBlock("pad", 0x420000, 4096, genHash, 4);
+		if (!idOk()) {
+			idFails++;
+			chipReset();
+		}
+		padResults[v] = (struct padResult){padDrive[v], padFast[v], m_errs, idFails};
+		printk("  %2u mA %s slew: %u bytes wrong (bits %02x), ID lost %u times\n", padMa[padDrive[v]],
+		       padFast[v] ? "fast" : "slow", m_errs, m_bitMask, idFails);
+		if (best < 0 || m_errs + 1000 * idFails <
+				    padResults[best].errs + 1000 * padResults[best].idFails) {
+			best = v;
+		}
+	}
+	setPads(padDrive[best], padFast[best]);
+	chipReset();
+	printk("  using %u mA %s slew for the rest\n", padMa[padDrive[best]], padFast[best] ? "fast" : "slow");
+	return best;
 }
 
 static const uint32_t divs[] = {16, 8, 6, 4, 2};
@@ -523,7 +764,7 @@ static void g3(struct freqResult *res, const char *tag)
 		m_maxR = m_maxW = 0;
 		for (uint32_t p = 0; p < passes; p++) {
 			uint32_t e0 = m_errs, t0 = k_uptime_get_32();
-			fullChip(p ? ~(0x5eed0000u + f) : (0x5eed0000u + f), bw, br);
+			fullChip(p ? ~(0x5eed0000u + f) : (0x5eed0000u + f), bw, br, &psramResult.firstDeadChunk);
 			r->fullPasses++;
 			printk("  8 MB pass %u: %u errors, %u ms\n", p + 1, m_errs - e0, k_uptime_get_32() - t0);
 		}
@@ -558,7 +799,11 @@ static void summary(void)
 			       (r->chosen >= 0 && r->fullPasses && !r->fullErrs && !r->lineErrs) ? "PASS" : "FAIL");
 		}
 	}
-	printk("P2_3 high in %u of 1000 reads; timeouts %u\n", psramResult.g4ClockHighs, psramResult.timeouts);
+	printk("P2_3 high in %u of 1000 reads; timeouts %u, recoveries %u, bursts over 20 us %u\n",
+	       psramResult.g4ClockHighs, psramResult.timeouts, psramResult.recoveries, psramResult.longBursts);
+	printk("D: TX FIFO %u; cross errors s->s %u s->q %u q->s %u q->q %u; big RSD pass mask %04x; first dead chunk %d\n",
+	       psramResult.txFifoDepth, psramResult.crossErrs[0], psramResult.crossErrs[1], psramResult.crossErrs[2],
+	       psramResult.crossErrs[3], psramResult.rsdBigPass, psramResult.firstDeadChunk);
 	printk("==== end ====\n");
 }
 
@@ -584,8 +829,11 @@ int main(void)
 	wr(R_SER, 0);
 	sys_write32(0, AES + AES_CTRL); /* no XIP / decryption */
 
+	psramResult.firstDeadChunk = -1;
 	g1();
 	g2();
+	diag();
+	padSweep();
 	g3(psramResult.g3, "G3");
 
 	/* G4: camera clock on P2_3 (fw_alif's 160 MHz / 7), then G3 again */
