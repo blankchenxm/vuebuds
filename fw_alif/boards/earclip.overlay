@@ -1,0 +1,119 @@
+/*
+ * Ear clip (hub #325), on top of boards/alif_b1_sk_ab1c1f4m51820ph0_rtss_he.overlay: same B1 (AB1C1F4M51820PH0),
+ * same camera port (LPCAM D0-D7 P4_0-P4_7, VSYNC P0_6, HSYNC P2_0, PCLK P2_1, MCLK P2_3, I2C1 P2_6 / P2_7,
+ * XSLEEP P1_3). Built with CAM_BOARD=EARCLIP. Not run on a board yet.
+ * Source: kicad-agent-flow 4f6d166, boards/earclip/review/design-review/final-2026-12-24/r1_b1_vs_kits.md section 5
+ * (pin multiplexing, all 120 balls); full table in fw_alif/README.md "Ear clip".
+ *
+ * Differences handled here:
+ *  - camera XSHUTDN on P0_5 (gpio0), not P15_1. gpio0 gets ONLY P0_5: its SK-B1 default group would turn P0_0-P0_7
+ *    into GPIOs, i.e. take the SE-UART (P0_0 / P0_1, the dock's programming port) and SWDCLK (P0_7).
+ *  - P15_1 is the IMU's INT1 output: an LPGPIO input with pull-down, never an output (the SK-B1 overlay drives it).
+ *    P15_0 (MIC_WAKE) ends on an NC pad of the T5837: input with pull-down ([R] firmware notes).
+ *  - UART2 (P1_6 / P1_7 here = I2S_SCLK / I2S_WS to the amplifier), the AHI trace UART (P3_6 = IMU INT2, an IMU output;
+ *    P4_1 / P4_2 camera data), the CAM_ENBUF regulator (P3_2, not connected here), the SK-B1 LED / button
+ *    (P4_5 = camera D5, P5_7 = MIC_DATA): off.
+ *  - ADC12_0 for the PMIC AMUX on P0_4 (ANA_S4) only: its default group also muxes P0_0-P0_3 (SE-UART).
+ *  - Flex pins (P1_3, P1_5-P1_7, P15_0) in 1.8 V mode: the SE run profile's vdd-ioflex, the SDK default, set here
+ *    explicitly (applied by the SE service at PRE_KERNEL_1, before any driver touches the pins).
+ */
+
+&aipm_run_default {
+	vdd-ioflex = <1>;  /* IOFLEX_LEVEL_1V8 (aipm.h: 0 = 3.3 V, 1 = 1.8 V) */
+};
+
+&pinctrl {
+	cam_xshutdn_gpio: cam_xshutdn_gpio {
+		group0 {
+			pinmux = <PIN_P0_5__GPIO>;
+			read-enable = <0x1>;
+		};
+	};
+	earclip_lpgpio_in: earclip_lpgpio_in {
+		group0 {
+			/* P15_0 MIC_WAKE (NC pad), P15_1 IMU_INT1. driver-state-control 2 = pull-down (enum order of
+			 * alif,pinctrl.yaml: 0 high-Z, 1 pull-up, 2 pull-down, 3 repeater; its text prints "0" twice). */
+			pinmux = <PIN_P15_0__LPGPIO>, <PIN_P15_1__LPGPIO>;
+			read-enable = <0x1>;
+			driver-state-control = <2>;
+		};
+	};
+	earclip_gpio3: earclip_gpio3 {
+		group0 {
+			/* P3_0 MIC_THSEL: NC pad of the T5837, input with pull-down, never driven high ([R2] R2-10) */
+			pinmux = <PIN_P3_0__GPIO>;
+			read-enable = <0x1>;
+			driver-state-control = <2>;
+		};
+		group1 {
+			/* P3_4 CAM_TRIG, P3_5 CAM_INT, P3_6 IMU_INT2 (inputs), P3_7 AMP_EN (earclip.c: output low) */
+			pinmux = <PIN_P3_4__GPIO>, <PIN_P3_5__GPIO>, <PIN_P3_6__GPIO>, <PIN_P3_7__GPIO>;
+			read-enable = <0x1>;
+		};
+	};
+	earclip_amux: earclip_amux {
+		group0 {
+			pinmux = <PIN_P0_4__ANA_S4>;
+			read-enable = <0x0>;
+		};
+	};
+};
+
+&gpio0 {
+	status = "okay";
+	pinctrl-0 = <&cam_xshutdn_gpio>;
+	pinctrl-names = "default";
+};
+
+&gpio3 {
+	status = "okay";
+	pinctrl-0 = <&earclip_gpio3>;
+	pinctrl-names = "default";
+};
+
+&lpgpio {
+	status = "okay";
+	pinctrl-0 = <&earclip_lpgpio_in>;
+	pinctrl-names = "default";
+};
+
+&adc0 {
+	status = "okay";
+	pinctrl-0 = <&earclip_amux>;
+	/delete-property/ pinctrl-1;  /* the SoC's "sleep" group also covers P0_0-P0_3; no PM here */
+	pinctrl-names = "default";
+};
+
+&uart2 {
+	status = "disabled";
+};
+
+/* The display controller's group covers P5_x, P6_x, P7_x (mic, PSRAM) and P1_5-P1_7 (I2S); its driver is not built
+ * (no CONFIG_DISPLAY), so this only makes sure it never is. */
+&cdc200 {
+	status = "disabled";
+};
+
+/* i2c1's "sleep" group puts P7_2 / P7_3 in GPIO mode; P7_2 is the PSRAM CE# here. No PM is used. */
+&i2c1 {
+	/delete-property/ pinctrl-1;
+	pinctrl-names = "default";
+};
+
+&uart_ahi {
+	status = "disabled";
+};
+
+&cam_enbuf {
+	status = "disabled";
+};
+
+/ {
+	leds {
+		status = "disabled";
+	};
+
+	buttons {
+		status = "disabled";
+	};
+};

@@ -36,6 +36,10 @@
 #include "capture.h"
 #include "timesync.h"
 #include "cam.h"
+#include "board.h"
+#ifdef BOARD_EARCLIP
+#include "earclip.h"
+#endif
 
 #if defined(CAM_MODE_QVGA)
 #define CAM_W 320
@@ -74,8 +78,7 @@
 #define CAM_PATTERN 0x00
 #endif
 
-#define XSLEEP_PIN 3     // P1_3 = J6-18 C_PWDN (gpio1)
-#define XSHUTDOWN_PIN 1  // P15_1 = J6-17 C_RESETn (lpgpio)
+/* XSLEEP / XSHUTDOWN pins: board.h (SK-B1 or ear clip, hub #325) */
 #define XSHUTDOWN_LOW_MS 10
 #define XSLEEP_SETTLE_US 100     // >= 10 us from XSLEEP high to I2C (datasheet table 6.2)
 #define MCLK_LEAD_US 2000        // MCLK on this long before XSLEEP high (as the nRF)
@@ -84,8 +87,8 @@
 #define REG_MODE_SELECT 0x0100
 
 static const struct device *const vdev = DEVICE_DT_GET(DT_NODELABEL(lpcam));
-static const struct device *const gpioXsleep = DEVICE_DT_GET(DT_NODELABEL(gpio1));
-static const struct device *const gpioXshutdown = DEVICE_DT_GET(DT_NODELABEL(lpgpio));
+static const struct device *const gpioXsleep = DEVICE_DT_GET(XSLEEP_GPIO_NODE);
+static const struct device *const gpioXshutdown = DEVICE_DT_GET(XSHUTDOWN_GPIO_NODE);
 
 static bool m_inited;
 static uint8_t m_state = CAMERA_STATE_UNCHECKED;
@@ -278,6 +281,13 @@ static void hardwareReset(void)
 	m_xsleep = true;
 	gpio_pin_configure(gpioXshutdown, XSHUTDOWN_PIN, GPIO_OUTPUT_LOW);
 	k_msleep(XSHUTDOWN_LOW_MS);
+#ifdef BOARD_EARCLIP
+	// hub #325: XSHUTDN is released only once the PMIC has +2V8 at 2.8 V (it starts at 3.3 V, the HM0360's
+	// AVDD operating maximum is 3.0 V). Otherwise the sensor stays in reset and the probe finds no camera.
+	if (!earclipCameraPowerOk()) {
+		return;
+	}
+#endif
 	gpio_pin_set_raw(gpioXshutdown, XSHUTDOWN_PIN, 1);
 	k_msleep(1);  // >= 200 us from reset release to XSLEEP / I2C (datasheet table 6.2)
 }
@@ -306,8 +316,8 @@ uint16_t cameraProbe(void)
 	mclk(false);
 	gpio_pin_set_raw(gpioXshutdown, XSHUTDOWN_PIN, 0);  // in reset until the first picture (as the V3)
 	m_state = model ? CAMERA_STATE_PRESENT : CAMERA_STATE_MISSING;
-	NRF_LOG_RAW_INFO("[camera] %s model 0x%04x (XVCLK 160 MHz / %u, XSHUTDOWN P15_1, XSLEEP P1_3)\n",
-			 model ? "found" : "no camera:", model, CAM_MCLK_DIV);
+	NRF_LOG_RAW_INFO("[camera] %s model 0x%04x (XVCLK 160 MHz / %u, %s: XSHUTDOWN %s, XSLEEP P1_3)\n",
+			 model ? "found" : "no camera:", model, CAM_MCLK_DIV, BOARD_NAME, XSHUTDOWN_PIN_NAME);
 	return model;
 }
 
@@ -738,6 +748,12 @@ bool cameraIsAsleep(void)
 void cameraReleaseForTest(void)
 {
 	gpio_pin_configure(gpioXsleep, XSLEEP_PIN, GPIO_OUTPUT_HIGH);
+#ifdef BOARD_EARCLIP
+	if (!earclipCameraPowerOk()) {
+		NRF_LOG_RAW_INFO("[camera] +2V8 not at 2.8 V: XSHUTDOWN stays low\n");
+		return;
+	}
+#endif
 	gpio_pin_configure(gpioXshutdown, XSHUTDOWN_PIN, GPIO_OUTPUT_HIGH);
 	camDvpPassive = false;
 }

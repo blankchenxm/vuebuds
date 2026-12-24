@@ -7,6 +7,8 @@
 #   CAM_TEST_PATTERN  OFF (default), COLOR_BAR or WALKING_1
 #   CAM_SIDE          L or R: BLE name mustardL / mustardR (two SK-B1 boards, hub #307 C); default mustardA
 #   EXTRA_DEFINES     extra defines, ';'-separated (e.g. CAM_SW_RESET)
+#   CAM_BOARD         SK_B1 (default) or EARCLIP (hub #325: boards/earclip.overlay, earclip.conf, src/earclip.c;
+#                     the ear clip's own pins, PMIC, charger; not run on a board yet). Build dir per board.
 #   camera test runs with two buffers: -DEXTRA_DTC_OVERLAY_FILE=diag.overlay -DEXTRA_CONF_FILE=diag.conf
 cmake_minimum_required(VERSION 3.20.0)
 set(DTS_ROOT ${CMAKE_CURRENT_SOURCE_DIR})
@@ -17,6 +19,16 @@ if(CAM_SIDE MATCHES "^[LR]$")
 elseif(CAM_SIDE)
   message(FATAL_ERROR "CAM_SIDE must be L or R, not ${CAM_SIDE}")
 endif()
+if(NOT CAM_BOARD)
+  set(CAM_BOARD SK_B1)
+endif()
+if(CAM_BOARD STREQUAL "EARCLIP")
+  # after the board overlay in boards/ (Zephyr applies EXTRA_DTC_OVERLAY_FILE last)
+  list(APPEND EXTRA_DTC_OVERLAY_FILE ${CMAKE_CURRENT_SOURCE_DIR}/boards/earclip.overlay)
+  list(APPEND EXTRA_CONF_FILE ${CMAKE_CURRENT_SOURCE_DIR}/earclip.conf)
+elseif(NOT CAM_BOARD STREQUAL "SK_B1")
+  message(FATAL_ERROR "CAM_BOARD must be SK_B1 or EARCLIP, not ${CAM_BOARD}")
+endif()
 find_package(Zephyr REQUIRED HINTS $ENV{ZEPHYR_BASE})
 project(fw_alif)
 
@@ -26,7 +38,7 @@ endif()
 if(NOT CAM_TEST_PATTERN)
   set(CAM_TEST_PATTERN OFF)
 endif()
-message(STATUS "fw_alif: CAM_SIDE=${CAM_SIDE} CAM_MODE=${CAM_MODE} CAM_TEST_PATTERN=${CAM_TEST_PATTERN} EXTRA_DEFINES=${EXTRA_DEFINES}")
+message(STATUS "fw_alif: CAM_BOARD=${CAM_BOARD} CAM_SIDE=${CAM_SIDE} CAM_MODE=${CAM_MODE} CAM_TEST_PATTERN=${CAM_TEST_PATTERN} EXTRA_DEFINES=${EXTRA_DEFINES}")
 
 set(FW ${CMAKE_CURRENT_SOURCE_DIR}/../fw)
 set(NRF ${CMAKE_CURRENT_SOURCE_DIR}/../fw_nrf5340)
@@ -41,6 +53,10 @@ target_compile_definitions(app PRIVATE
   BLE_CONN_INFO_INTERVAL_UNITS  # sdk-alif's Zephyr: bt_conn_le_info.interval, not interval_us
   ${EXTRA_DEFINES}
 )
+if(CAM_BOARD STREQUAL "EARCLIP")
+  target_compile_definitions(app PRIVATE BOARD_EARCLIP)
+  target_sources(app PRIVATE src/earclip.c)
+endif()
 
 # Alif headers first; the shared files find their own headers (psram.h, timesync.h, camera.h, ...) next to them.
 target_include_directories(app PRIVATE

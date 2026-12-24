@@ -89,3 +89,44 @@ exposure ceiling and flicker step 277 lines, ring of JPEG q85 in TCM (847 KB, no
 - Tools: `fw_alif/tools/v3flow_b2.py`, `v3flow_b4.py` (one board, direct), `fw_bridge/tools/anchored_test.py`
   (board time vs anchor through the bridge), `fw_bridge/tools/pair_ring_test.py` (two boards, ring on the
   bridge's clock, pairs fetched by time, R_STATUS and frame counters), `host/direct_accept.py ring3` (direct).
+
+## Ear clip (hub #325, 2026-12-24): `-DCAM_BOARD=EARCLIP`, not run on a board yet
+
+Same B1 (AB1C1F4M51820PH0), same build target; `boards/earclip.overlay` goes on top of the SK-B1 overlay, `earclip.conf`
+adds the ADC, `src/earclip.c` the PMIC (MAX77650A on the base board, I2C1 0x48 with the camera and the IMU 0x6A).
+Source of the ear clip column: kicad-agent-flow 4f6d166 `boards/earclip/review/design-review/final-2026-12-24/r1_b1_vs_kits.md`
+section 5 (all 120 balls checked against ADTS0009 and both Alif kits).
+
+```
+source ~/alif/env.sh
+west build -b alif_b1_sk/ab1c1f4m51820ph0/rtss_he -d ~/alif/build/fw_alif_ear fw_alif -- -DCAM_BOARD=EARCLIP [-DCAM_SIDE=L]
+```
+
+Pins (only the ones the firmware touches or must leave alone; the B1 is the same, so every unlisted ball is unused on both):
+
+| Pin | SK-B1 (this firmware) | Ear clip | Firmware on the ear clip |
+|---|---|---|---|
+| P0_5 | header only | **camera XSHUTDN** | GPIO out; low from SYS_INIT until +2V8 reads 2.8 V |
+| P15_1 | **camera XSHUTDOWN** (J6-17 via S9), driven | **IMU INT1 (LSM6DSOX output)** | LPGPIO input, pull-down; **never driven** |
+| P15_0 | SW1 button | MIC_WAKE, ends on a T5837 NC pad | LPGPIO input, pull-down |
+| P3_0 | header | MIC_THSEL, T5837 NC pad | input, pull-down, never high |
+| P3_2 | CAM_ENBUF (level shifter), held low | not connected | not touched (SK-B1 code skipped) |
+| P3_4 / P3_5 | header | CAM_TRIG / CAM_INT | inputs (CAM_INT cannot wake from STOP) |
+| P3_6 | AHI trace UART RTS (board DTS) | IMU INT2 | input; `uart_ahi` disabled |
+| P3_7 | header | AMP_EN (MAX98357A SD_MODE) | output low = amplifier off |
+| P1_5 / P1_6 / P1_7 | LPPDM / UART2 (board DTS console) | I2S0 SDO / SCLK / WS | `uart2` disabled; I2S not written yet |
+| P5_5 / P5_7 | header / SW0 button | PDM MIC_CLK / MIC_DATA (LPPDM C1 / D1) | button node off; PDM not written yet |
+| P0_4 | header | PMIC AMUX (ANA_S4) | ADC12_0 channel 4, only this pin in the ADC group |
+| P2_4 | header | PMIC nIRQ (100k pull-up) | input; not used (the dock is polled) |
+| P0_0 / P0_1 | SE-UART (JP5, SETOOLS) | SE-UART to the dock | not touched (SE owns them; idle high opens the dock's VTref) |
+| P6_0-P6_3, P7_0, P7_2 | header (PSRAM flywire test, #307) | PSRAM APS6404L (OSPI0 set C) | not used yet (`psram_none.c` as on SK-B1) |
+| P1_3, P0_6, P2_0, P2_1, P2_3, P4_0-P4_7, P2_6 / P2_7 | camera (J6) | camera, same pins | same code |
+| P0_7, P1_0, P2_2 | SWD, NSRST | SWD to the dock, NSRST on TP12 | not touched |
+
+Power-up order (`src/earclip.c`, comments give the document for each number): flex pins in 1.8 V mode from the SE run profile
+(PRE_KERNEL_1, SDK default, set explicitly in the overlay) -> XSHUTDN low, AMP_EN low -> MAX77650A check (DIDM 0, CID 0x3; anything
+else: nothing written) -> +2V8 ramped 3.3 -> 2.8 V in 50 mV steps and read back (camera reset released only after this) -> +1V8 only
+read (OTP 1.85 V) -> PMIC GPIO push-pull low -> charger VSYS_REG 4.40 V, CHG_CV 4.20 V, 30 mA, 5 h, thermistor on, read back ->
+dock polled every 1 s: docked = ICHGIN_LIM 190 mA again + CHG_EN 1 (only if the configuration read back right), undocked = CHG_EN 0.
+Speaker: `earclipSpeakerClampDbfs()` (-9 dBFS default, -6 max, -12 below 3.6 V, mute below 3.4 V); there is no audio output yet.
+Cell voltage: `earclipBatteryMv()`; the ADC scale is an assumption until compared with a meter.
