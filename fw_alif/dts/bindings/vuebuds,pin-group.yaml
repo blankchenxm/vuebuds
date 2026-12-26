@@ -1,0 +1,4 @@
+# Holder for a pinctrl state (and optionally a clock) that no driver owns; applied by the application.
+description: Pin group applied by the application (no driver)
+compatible: "vuebuds,pin-group"
+include: [base.yaml, pinctrl-device.yaml]

@@ -45,6 +45,7 @@ extern void cameraSetWakeSkip(uint8_t n); // camera_alif.c: 0xE7
 static bool streaming;
 static bool streamPaused;
 
+#ifndef BOARD_EARCLIP
 static void holdEnbufLow(void)
 {
 	// CAM_ENBUF P3_2: the camera board is wired straight to J6, not through the level shifter (hub #300).
@@ -52,6 +53,7 @@ static void holdEnbufLow(void)
 	int err = device_is_ready(g3) ? gpio_pin_configure(g3, 2, GPIO_OUTPUT_LOW) : -ENODEV;
 	NRF_LOG_RAW_INFO("[mustard] CAM_ENBUF P3_2 held low (%d)\n", err);
 }
+#endif
 
 /* 2M PHY once connected; not from the connected callback (BT RX thread, CLAUDE.md "桥"). */
 static struct bt_conn *phyConn;
@@ -403,7 +405,9 @@ static void processEvent(event_t event)
 int main(void)
 {
 	NRF_LOG_RAW_INFO("%08d [mustard] booting... (Alif %s, hub #307)\n", systemTimeGetMs(), CONFIG_BOARD_TARGET);
-	holdEnbufLow();
+#ifndef BOARD_EARCLIP
+	holdEnbufLow();  // SK-B1 only: the ear clip has no level shifter (P3_2 not connected); its pins are set in earclip.c
+#endif
 	bleInit();
 	cameraProbe();
 	ringcmdInit();  // the ring in the DTCM (no PSRAM), ready from boot

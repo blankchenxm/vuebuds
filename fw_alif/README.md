@@ -89,3 +89,72 @@ exposure ceiling and flicker step 277 lines, ring of JPEG q85 in TCM (847 KB, no
 - Tools: `fw_alif/tools/v3flow_b2.py`, `v3flow_b4.py` (one board, direct), `fw_bridge/tools/anchored_test.py`
   (board time vs anchor through the bridge), `fw_bridge/tools/pair_ring_test.py` (two boards, ring on the
   bridge's clock, pairs fetched by time, R_STATUS and frame counters), `host/direct_accept.py ring3` (direct).
+
+## Ear clip (hub #325, 2026-12-24): `-DCAM_BOARD=EARCLIP`, not run on a board yet
+
+Same B1 (AB1C1F4M51820PH0), same build target; `boards/earclip.overlay` goes on top of the SK-B1 overlay, `earclip.conf`
+adds the ADC, `src/earclip.c` the PMIC (MAX77650A on the base board, I2C1 0x48 with the camera and the IMU 0x6A).
+Source of the ear clip column: kicad-agent-flow 4f6d166 `boards/earclip/review/design-review/final-2026-12-24/r1_b1_vs_kits.md`
+section 5 (all 120 balls checked against ADTS0009 and both Alif kits).
+
+```
+source ~/alif/env.sh
+west build -b alif_b1_sk/ab1c1f4m51820ph0/rtss_he -d ~/alif/build/fw_alif_ear fw_alif -- -DCAM_BOARD=EARCLIP [-DCAM_SIDE=L]
+```
+
+Pins (only the ones the firmware touches or must leave alone; the B1 is the same, so every unlisted ball is unused on both):
+
+| Pin | SK-B1 (this firmware) | Ear clip | Firmware on the ear clip |
+|---|---|---|---|
+| P0_5 | header only | **camera XSHUTDN** | GPIO out; low from SYS_INIT until +2V8 reads 2.8 V |
+| P15_1 | **camera XSHUTDOWN** (J6-17 via S9), driven | **IMU INT1 (LSM6DSOX output)** | LPGPIO input, pull-down; **never driven** |
+| P15_0 | SW1 button | MIC_WAKE, ends on a T5837 NC pad | LPGPIO input, pull-down |
+| P3_0 | header | MIC_THSEL, T5837 NC pad | input, pull-down, never high |
+| P3_2 | CAM_ENBUF (level shifter), held low | not connected | pull-down like the other unused balls (SK-B1 code skipped) |
+| P3_4 / P3_5 | header | CAM_TRIG / CAM_INT | inputs, pull-down (CAM_INT cannot wake from STOP) |
+| P3_6 | AHI trace UART RTS (board DTS) | IMU INT2 | input, pull-down; `uart_ahi` disabled |
+| P3_7 | header | AMP_EN (MAX98357A SD_MODE) | output low = amplifier off |
+| P1_5 / P1_6 / P1_7 | LPPDM / UART2 (board DTS console) | I2S0 SDO / SCLK / WS | inputs, pull-down; `uart2` disabled; I2S not written yet |
+| P5_5 / P5_7 | header / SW0 button | PDM MIC_CLK / MIC_DATA (LPPDM C1 / D1) | inputs, pull-down; button node off; PDM not written yet |
+| P0_4 | header | PMIC AMUX (ANA_S4) | ADC12_0 channel 4, only this pin in the ADC group |
+| P2_4 | header | PMIC nIRQ (100k pull-up) | input, no pull; not used (the dock is polled) |
+| P0_0 / P0_1 | SE-UART (JP5, SETOOLS) | SE-UART to the dock | not touched (SE owns them; idle high opens the dock's VTref) |
+| P6_0-P6_3, P7_0, P7_2 | header (PSRAM flywire test, #307) | PSRAM APS6404L (OSPI0 set C) | 2 mA slow edges; at boot reset command, ID, 768 B check at 10 MHz on one line (`src/earclip_psram.c`); the ring stays in the DTCM |
+| P0_6, P2_0, P2_1, P4_0-P4_7 | camera inputs (J6) | camera, same pins | pull-down |
+| P2_3 | camera MCLK (J6), 4 mA | camera MCLK through R44 33R | lowest drive: 2 mA, slow edge |
+| P1_3 | camera XSLEEP (J6-18) | camera XSLEEP, 10k pull-up on the front board | output, no pull; low before XSHUTDN rises |
+| P2_6 / P2_7 | camera I2C1 | camera, PMIC, IMU; 4.7k pull-ups | no pull |
+| 33 balls with no net | header / nothing | nothing | input off, pull-down |
+| P0_7, P1_0, P2_2 | SWD, NSRST | SWD to the dock, NSRST on TP12 | not touched |
+
+Power-up order (`src/earclip.c`, comments give the document for each number):
+
+1. Flex bank (P1_3, P1_5-P1_7, P15_0: one switch for all) in 1.8 V mode by the SE run profile at PRE_KERNEL_1, before any driver;
+   read back later in the boot log.
+2. XSHUTDN low, AMP_EN low. MAX77650A check (DIDM 0, CID 0x3; anything else: nothing written, the camera stays in reset).
+3. First PMIC write: +2V8 ramped 3.3 -> 2.8 V in 50 mV steps, read back.
+4. +1V8 (LDO) never above 1.85 V (lowered if it reads higher); PMIC GPIO push-pull low.
+5. Charger. **Values not confirmed by Xiaomeng yet** (hub #325, the board session's proposal): VSYS_REG 4.40 V, CHG_CV 4.20 V,
+   30 mA, timer 7 h; cool / warm cell 4.10 V and 22.5 mA; thermistor on; input limit always 95 mA. Read back, else no charging.
+6. Unused balls pulled down; PSRAM reset command, ID, slow check.
+7. Dock polled every 1 s: docked = CHG_EN 1 (only if the configuration reads back right), undocked = CHG_EN 0.
+8. Camera, when it is probed or started: XSLEEP low -> XSHUTDN high -> 1 ms (>= 400 us needed) -> XSLEEP high -> 1 ms -> I2C.
+   Only if step 3 read back 2.8 V.
+
+Speaker: `earclipSpeakerClampDbfs()` (-9 dBFS default, -6 max, -12 below 3.6 V, mute below 3.4 V); there is no audio output yet.
+**Open**: the board review of 12-25 asks for about -13 dBFS so that even the peak stays inside the cell's 0.14 A.
+Cell voltage: `earclipBatteryMv()`; the ADC scale is an assumption until compared with a meter.
+Picture errors on the parallel bus: MCLK is already at the lowest drive. The sensor's own output drive can be set too, but its data
+sheet does not say which setting is slower (ask Himax or measure PCLK / D5 / D7 with a scope), so the firmware leaves the default.
+
+To measure on the first boards (order version 7), and what each needs from the firmware:
+
+| Measurement | Firmware needed |
+|---|---|
+| +1V8 ramp | none (scope, before any code runs; with the cell and from the dock only) |
+| MCLK at the front board | MCLK running: stream (0xB1) keeps it on |
+| 1.8 V and 0.8 V ripple | idle, stream, and picture + BLE transfer at once: exist |
+| Current with the PMIC "off" | off by hand (TP15 to TP16 for about 16 s); a software off (CNFG_GLBL SFT_RST = 2) is **not written** |
+| Radio range with the camera running | stream against the same link with the camera asleep: exist |
+| VSYS during loud sound | an I2S test tone at a set level: **not written** (no audio code); a scope on VSYS |
+| also: cell surface against the PCB thermistor while charging | none (the thermistor sits on the PCB, near the PMIC) |
