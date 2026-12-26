@@ -275,22 +275,42 @@ bool capture_mclk_running(void)
 
 /* ---- sensor ---- */
 
+#ifdef BOARD_EARCLIP
+/* hub #325, order version 7: +2V8 at 2.8 V (it starts at 3.3 V, the HM0360's AVDD operating maximum is 3.0 V), then XSLEEP
+ * low, then XSHUTDN high, then >= 400 us until XSLEEP high (camera module data sheet p.13, T4). The front board pulls
+ * XSLEEP up, so it must be driven low before XSHUTDN rises. false: the sensor stays in reset, the probe finds no camera. */
+static bool releaseReset(void)
+{
+	gpio_pin_configure(gpioXshutdown, XSHUTDOWN_PIN, GPIO_OUTPUT_LOW);
+	if (!earclipCameraPowerOk()) {
+		NRF_LOG_RAW_INFO("[camera] +2V8 not at 2.8 V: XSHUTDOWN stays low\n");
+		return false;
+	}
+	gpio_pin_configure(gpioXsleep, XSLEEP_PIN, GPIO_OUTPUT_LOW);
+	m_xsleep = false;
+	k_msleep(XSHUTDOWN_LOW_MS);
+	gpio_pin_set_raw(gpioXshutdown, XSHUTDOWN_PIN, 1);
+	k_msleep(1);
+	xsleep(true);
+	k_msleep(1);
+	return true;
+}
+
+static void hardwareReset(void)
+{
+	releaseReset();
+}
+#else
 static void hardwareReset(void)
 {
 	gpio_pin_configure(gpioXsleep, XSLEEP_PIN, GPIO_OUTPUT_HIGH);
 	m_xsleep = true;
 	gpio_pin_configure(gpioXshutdown, XSHUTDOWN_PIN, GPIO_OUTPUT_LOW);
 	k_msleep(XSHUTDOWN_LOW_MS);
-#ifdef BOARD_EARCLIP
-	// hub #325: XSHUTDN is released only once the PMIC has +2V8 at 2.8 V (it starts at 3.3 V, the HM0360's
-	// AVDD operating maximum is 3.0 V). Otherwise the sensor stays in reset and the probe finds no camera.
-	if (!earclipCameraPowerOk()) {
-		return;
-	}
-#endif
 	gpio_pin_set_raw(gpioXshutdown, XSHUTDOWN_PIN, 1);
 	k_msleep(1);  // >= 200 us from reset release to XSLEEP / I2C (datasheet table 6.2)
 }
+#endif
 
 static uint16_t readModel(void)
 {
@@ -747,13 +767,13 @@ bool cameraIsAsleep(void)
 /* 0xE0-0xE4 camera test runs (cam.c, main.c) before any picture: XSHUTDOWN released, XSLEEP high. */
 void cameraReleaseForTest(void)
 {
-	gpio_pin_configure(gpioXsleep, XSLEEP_PIN, GPIO_OUTPUT_HIGH);
 #ifdef BOARD_EARCLIP
-	if (!earclipCameraPowerOk()) {
-		NRF_LOG_RAW_INFO("[camera] +2V8 not at 2.8 V: XSHUTDOWN stays low\n");
+	if (!releaseReset()) {
 		return;
 	}
-#endif
+#else
+	gpio_pin_configure(gpioXsleep, XSLEEP_PIN, GPIO_OUTPUT_HIGH);
 	gpio_pin_configure(gpioXshutdown, XSHUTDOWN_PIN, GPIO_OUTPUT_HIGH);
+#endif
 	camDvpPassive = false;
 }

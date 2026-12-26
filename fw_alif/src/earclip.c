@@ -9,21 +9,22 @@
  *   [DS] MAX77650 data sheet Rev 0: I2C address table 11 (0x48), AMUX table 7 (VBATT: 1.25 V = 4.6 V)
  *   fw_nrf5340/src/pmic.c: the same PMIC on the V3 (address 0x48, SBB2 / LDO codes read back on V3 boards)
  *
- * Order at boot (SYS_INIT, POST_KERNEL, after the GPIO (40) and I2C (50) drivers, before main()):
- *   1. B1 pins: camera XSHUTDN (P0_5) low, AMP_EN (P3_7) low = amplifier off. The flex pins' 1.8 V mode
- *      (GPIO_CNTL) is already set before this by the SE run profile (vdd-ioflex = 1.8 V, applied by the SDK at
- *      PRE_KERNEL_1; earclip.overlay sets it explicitly).
- *   2. MAX77650A check (DIDM 0, CID 0x3): the charger codes below are for the A version only
- *      (ICHGIN_LIM codes depend on the OTP bit ICHGIN_LIM_DEF). Anything else: no write at all.
- *   3. +2V8 (SBB2, OTP 3.3 V) ramped to 2.8 V one step at a time ([PG] example 5); read back. Only then may the
- *      camera leave reset (earclipCameraPowerOk(), camera_alif.c hardwareReset()).
- *   4. +1V8 (LDO) only read: OTP 1.85 V, must stay below about 1.9 V (T5837 / B1 I/O absolute max 1.98 V).
- *   5. MAX77650 GPIO: push-pull output low ([R2] R2-11: must not float).
- *   6. Charger: VSYS_REG 4.40 V first, then CHG_CV 4.20 V ([PG] 5.1: the other order is overridden by the chip),
- *      CHG_CC 30 mA, fast-charge timer 5 h, thermistor on; read back; CHG_EN only if all read back right.
- *   7. Dock: polled every second ([R]: the PMIC interrupt cannot wake the B1 from STOP). On every docking:
- *      ICHGIN_LIM 190 mA again (it falls back to 95 mA whenever CHGIN goes away), CHG_CV checked, CHG_EN = 1.
- *      Undocked: CHG_EN = 0 ([PG] p.6).
+ * Order at boot (SYS_INIT, POST_KERNEL 90, after the GPIO (40) and I2C (50) drivers, before main()):
+ *   0. Flex pins in 1.8 V mode: before this, by the SE run profile (vdd-ioflex, PRE_KERNEL_1); read back in step 7.
+ *   1. B1 pins: XSHUTDN (P0_5) low, as the front board's 10k already holds it; AMP_EN (P3_7) low = amplifier off.
+ *   2. MAX77650A check (DIDM 0, CID 0x3): the charger codes below are for the A version only (ICHGIN_LIM codes depend on
+ *      the OTP bit ICHGIN_LIM_DEF). Anything else: no write at all, the camera stays in reset.
+ *   3. +2V8 (SBB2, OTP 3.3 V) ramped to 2.8 V one step at a time ([PG] example 5); read back. The first PMIC write.
+ *      The camera leaves reset only after it (camera_alif.c releaseReset(): XSLEEP low, XSHUTDN high, XSLEEP high).
+ *   4. +1V8 (LDO, OTP 1.85 V): never above 1.85 V (T5837 absolute max 1.98 V, LDO +-3 %); lowered if it reads higher.
+ *   5. PMIC GPIO: push-pull output low (ball not connected, resets to an input).
+ *   6. Charger, values WAITING FOR XIAOMENG (hub #325, the board session's proposal of 12-24): VSYS_REG 4.40 V first, then
+ *      CHG_CV 4.20 V and CHG_CV_JEITA 4.10 V ([PG] 5.1: the other order is overridden by the chip), 30 mA, 22.5 mA when cool
+ *      or warm, fast-charge timer 7 h, thermistor on with the default thresholds (5 / 15 / 35 / 45 C, computed), input
+ *      limit 95 mA always. Read back; CHG_EN only if all read back right.
+ *   7. Unused balls pulled down, flex mode read back, PSRAM reset + slow check (earclip_psram.c).
+ *   8. Dock: polled every second ([R]: the PMIC interrupt cannot wake the B1 from STOP). Docked: CHG_CV checked, input limit
+ *      95 mA written, CHG_EN = 1. Undocked: CHG_EN = 0 ([PG] p.6).
  */
 #include <zephyr/kernel.h>
 #include <zephyr/device.h>
@@ -31,7 +32,10 @@
 #include <zephyr/drivers/adc.h>
 #include <zephyr/drivers/gpio.h>
 #include <zephyr/drivers/i2c.h>
+#include <zephyr/drivers/pinctrl.h>
 #include <zephyr/sys/printk.h>
+
+#include <se_service.h>
 
 #include "board.h"
 #include "earclip.h"
@@ -62,12 +66,14 @@
 
 /* values ([R] / [R2] numbers, [PG] code tables) */
 #define TV_SBB2_2V8 0x28        // 0.8 + 40 x 0.05 = 2.80 V
-#define TV_LDO_MAX 0x2A         // 1.875 V: above this the +1V8 rail is too close to 1.98 V (only checked, never written)
+#define TV_LDO_1V85 0x28        // 1.35 + 40 x 0.0125 = 1.85 V: the OTP value and the most this rail may ever be set to
 #define VSYS_REG_4V40 0x0C      // 4.100 V + 12 x 25 mV, [R2] R2-04
 #define CHG_CV_4V20 0x18        // 3.600 V + 24 x 25 mV, [R] (BQ29700 OVP 4.275 V, [R2] section 3)
 #define CHG_CC_30MA 0x03        // 7.5 mA x (1 + 3); [R] 30-37.5 mA, the lower one (cell 70 mAh, 0.43 C)
-#define T_FAST_CHG_5H 0x2       // 0b10 = 5 h; [R] 5 or 7 h (at 30 mA a 70 mAh cell needs about 2.5 h plus top-off)
-#define ICHGIN_LIM_190MA 0x1    // ICHGIN_LIM_DEF = 0 (MAX77650A: 95 mA default = code 0): code 1 = 190 mA
+#define T_FAST_CHG_7H 0x3       // 7 h: in the cool / warm zones the current is low and 5 h could end in a timer fault
+#define CHG_CV_JEITA_4V10 0x14  // 3.600 V + 20 x 25 mV (reset value 3.6 V would stop at 3.6 V above about 35 C)
+#define CHG_CC_JEITA_22MA5 0x02 // 7.5 mA x (1 + 2)
+#define ICHGIN_LIM_95MA 0x0     // ICHGIN_LIM_DEF = 0 (MAX77650A): code 0 = 95 mA. 190 mA leaves D3 (200 mA) no margin
 #define CHGIN_DTLS_OK 0x3
 #define MUX_SEL_OFF 0x0
 #define MUX_SEL_VBATT 0x3
@@ -184,42 +190,43 @@ static bool sbb2To2V8(void)
 	return ok;
 }
 
-static void ldoCheck(void)
+static void ldoLimit(void)
 {
 	uint8_t a = 0;
-	if (!rd(REG_CNFG_LDO_A, &a)) {
-		uint8_t code = a & 0x7f;
-		printk("[earclip] +1V8 LDO 0x%02x = %u mV (OTP 1850, not changed)%s\n", a, 1350 + (125 * code) / 10,
-		       code > TV_LDO_MAX ? " ABOVE 1875 mV: check the board" : "");
+	if (rd(REG_CNFG_LDO_A, &a)) {
+		return;
 	}
+	uint8_t boot = a & 0x7f;
+	if (boot > TV_LDO_1V85) {
+		wrCheck(REG_CNFG_LDO_A, (a & 0x80) | TV_LDO_1V85);
+		rd(REG_CNFG_LDO_A, &a);
+	}
+	printk("[earclip] +1V8 LDO %u -> %u mV (limit 1850)\n", 1350 + (125 * boot) / 10, 1350 + (125 * (a & 0x7f)) / 10);
 }
 
-/* [PG] baseline steps H-J and 5.1: GPIO, then VSYS_REG before CHG_CV. CHG_EN is set by the dock poll. */
+/* [PG] baseline step J and 5.1: VSYS_REG before CHG_CV and CHG_CV_JEITA. CHG_EN is set by the dock poll. */
 static bool chargerSetup(void)
 {
-	uint8_t d = 0, f = 0, h = 0, i = 0;
-	int err = wrCheck(REG_CNFG_GPIO, 0x04);  // DIR 0 (output), DRV 1 (push-pull), DO 0 (low)
-	err |= rd(REG_CNFG_CHG_D, &d);
+	uint8_t d = 0, i = 0;
+	int err = rd(REG_CNFG_CHG_D, &d);
 	err |= wrCheck(REG_CNFG_CHG_D, (d & 0xe0) | VSYS_REG_4V40);  // TJ_REG kept
-	err |= wrCheck(REG_CNFG_CHG_G, (uint8_t)(CHG_CV_4V20 << 2));  // USBS 0: CHGIN not suspended
-	err |= wrCheck(REG_CNFG_CHG_E, (uint8_t)((CHG_CC_30MA << 2) | T_FAST_CHG_5H));
-	err |= rd(REG_CNFG_CHG_F, &f);
-	err |= wrCheck(REG_CNFG_CHG_F, (f & 0xfc) | BIT(1));  // THM_EN = 1, CHG_CC_JEITA kept (OTP 15 mA)
-	err |= rd(REG_CNFG_CHG_H, &h);
+	err |= wrCheck(REG_CNFG_CHG_G, CHG_CV_4V20 << 2);            // USBS 0: CHGIN not suspended
+	err |= wrCheck(REG_CNFG_CHG_H, CHG_CV_JEITA_4V10 << 2);
+	err |= wrCheck(REG_CNFG_CHG_E, (CHG_CC_30MA << 2) | T_FAST_CHG_7H);
+	err |= wrCheck(REG_CNFG_CHG_F, (CHG_CC_JEITA_22MA5 << 2) | BIT(1));  // THM_EN = 1
 	err |= rd(REG_CNFG_CHG_I, &i);
 	err |= wrCheck(REG_CNFG_CHG_I, (i & 0xf0) | MUX_SEL_OFF);  // AMUX off when not measuring ([PG] p.31)
-	// CHG_CV_JEITA (cool / warm cell) is left at its reset value 3.6 V: lower than CHG_CV, so it can only charge less.
-	printk("[earclip] charger: VSYS_REG 4.40 V, CHG_CV 4.20 V, CHG_CC 30 mA, timer 5 h, THM_EN 1, CV_JEITA code 0x%02x "
-	       "(%u mV) -> %s\n", h >> 2, 3600 + 25 * (h >> 2), err ? "FAILED, charger stays off" : "ok");
+	printk("[earclip] charger (values not confirmed yet, hub #325): VSYS 4.40 V, CV 4.20 V, 30 mA, 7 h; cool / warm 4.10 V, "
+	       "22.5 mA; input 95 mA -> %s\n", err ? "FAILED, charger stays off" : "ok");
 	return !err;
 }
 
 /* [PG] 5.3: the battery regulation voltage must be right whenever charging can happen */
 static bool chargerCvOk(void)
 {
-	uint8_t g = 0, d = 0;
-	return !rd(REG_CNFG_CHG_G, &g) && !rd(REG_CNFG_CHG_D, &d) && (g >> 2) == CHG_CV_4V20 &&
-	       (d & 0x1f) == VSYS_REG_4V40;
+	uint8_t g = 0, h = 0, d = 0;
+	return !rd(REG_CNFG_CHG_G, &g) && !rd(REG_CNFG_CHG_H, &h) && !rd(REG_CNFG_CHG_D, &d) && (g >> 2) == CHG_CV_4V20 &&
+	       (h >> 2) == CHG_CV_JEITA_4V10 && (d & 0x1f) == VSYS_REG_4V40;
 }
 
 static void chargeEnable(bool on)
@@ -228,12 +235,9 @@ static void chargeEnable(bool on)
 	if (rd(REG_CNFG_CHG_B, &b)) {
 		return;
 	}
-	uint8_t want = (b & ~(0x1c | BIT(0))) | (on ? (ICHGIN_LIM_190MA << 2) | BIT(0) : 0);
-	if (!on) {
-		want |= b & 0x1c;  // undocked: ICHGIN_LIM is held in reset anyway ([PG] p.6), leave it
-	}
+	uint8_t want = (b & ~(0x1c | BIT(0))) | (ICHGIN_LIM_95MA << 2) | (on ? BIT(0) : 0);
 	int err = wrCheck(REG_CNFG_CHG_B, want);
-	printk("[earclip] %s: CNFG_CHG_B 0x%02x -> 0x%02x (%s)\n", on ? "ICHGIN_LIM 190 mA, CHG_EN 1" : "CHG_EN 0", b,
+	printk("[earclip] %s: CNFG_CHG_B 0x%02x -> 0x%02x (%s)\n", on ? "input limit 95 mA, CHG_EN 1" : "CHG_EN 0", b,
 	       want, err ? "write failed" : "ok");
 }
 
@@ -263,21 +267,44 @@ static void dockPoll(struct k_work *work)
 	k_work_reschedule(&m_dockWork, K_MSEC(DOCK_POLL_MS));
 }
 
+/* ---- unused balls, flex bank, PSRAM ---- */
+
+PINCTRL_DT_DEFINE(DT_NODELABEL(earclip_idle_pins));
+static bool m_psramOk;
+
+bool earclipPsramOk(void)
+{
+	return m_psramOk;
+}
+
+static void boardRest(void)
+{
+	int err = pinctrl_apply_state(PINCTRL_DT_DEV_CONFIG_GET(DT_NODELABEL(earclip_idle_pins)), PINCTRL_STATE_DEFAULT);
+	run_profile_t run = {0};
+	int errRun = se_service_get_run_cfg(&run);
+	printk("[earclip] unused balls pulled down (%d); flex bank %s (%d)\n", err,
+	       errRun ? "not read" : run.vdd_ioflex_3V3 == IOFLEX_LEVEL_1V8 ? "1.8 V mode" : "3.3 V MODE: WRONG", errRun);
+	m_psramOk = earclipPsramBoot();
+}
+
 static int earclipPowerEarly(void)
 {
 	pinsSafe();
 	if (!device_is_ready(i2c)) {
 		printk("[earclip] i2c1 not ready: no PMIC setting, camera stays in reset\n");
+		boardRest();
 		return 0;
 	}
 	m_pmicOk = pmicCheck();
 	if (m_pmicOk) {
 		m_cam28 = sbb2To2V8();
-		ldoCheck();
+		ldoLimit();
+		wrCheck(REG_CNFG_GPIO, 0x04);  // DIR 0 (output), DRV 1 (push-pull), DO 0 (low)
 		m_chargerOk = chargerSetup();
 		k_work_init_delayable(&m_dockWork, dockPoll);
-		k_work_schedule(&m_dockWork, K_NO_WAIT);  // also covers "docked at boot" (first programming, [R2] R2-13)
+		k_work_schedule(&m_dockWork, K_NO_WAIT);  // also covers "docked at boot"
 	}
+	boardRest();
 	return 0;
 }
 
@@ -329,7 +356,7 @@ int earclipSpeakerLimitDbfs(int cellMv)
 {
 	// [R2] R2-05: at 9 dB amplifier gain -9 dBFS is about 0.2 W / 60 mA, -6 dBFS about 0.4 W / 120 mA from a
 	// 70 mAh cell; mute below about 3.4 V (the sag can reach the PMIC UVLO, which then stays off until docked).
-	// The -12 dBFS step below 3.6 V is this firmware's own choice, not from the review.
+	// The -12 dBFS step below 3.6 V is this firmware's own; the board session agreed (hub #325, 12-24), Xiaomeng not yet.
 	if (cellMv < 0) {
 		return SPK_DEFAULT_DBFS;  // unknown: no more than the default
 	}

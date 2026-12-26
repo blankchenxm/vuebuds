@@ -6,20 +6,63 @@
  * (pin multiplexing, all 120 balls); full table in fw_alif/README.md "Ear clip".
  *
  * Differences handled here:
- *  - camera XSHUTDN on P0_5 (gpio0), not P15_1. gpio0 gets ONLY P0_5: its SK-B1 default group would turn P0_0-P0_7
- *    into GPIOs, i.e. take the SE-UART (P0_0 / P0_1, the dock's programming port) and SWDCLK (P0_7).
+ *  - camera XSHUTDN on P0_5 (gpio0), not P15_1. gpio0 gets only P0_5: its SK-B1 default group is P0_2-P0_6, i.e. also
+ *    the PMIC AMUX (P0_4) and the camera's VSYNC (P0_6). It leaves out the SE-UART (P0_0 / P0_1) and SWDCLK (P0_7).
  *  - P15_1 is the IMU's INT1 output: an LPGPIO input with pull-down, never an output (the SK-B1 overlay drives it).
  *    P15_0 (MIC_WAKE) ends on an NC pad of the T5837: input with pull-down ([R] firmware notes).
  *  - UART2 (P1_6 / P1_7 here = I2S_SCLK / I2S_WS to the amplifier), the AHI trace UART (P3_6 = IMU INT2, an IMU output;
  *    P4_1 / P4_2 camera data), the CAM_ENBUF regulator (P3_2, not connected here), the SK-B1 LED / button
  *    (P4_5 = camera D5, P5_7 = MIC_DATA): off.
- *  - ADC12_0 for the PMIC AMUX on P0_4 (ANA_S4) only: its default group also muxes P0_0-P0_3 (SE-UART).
- *  - Flex pins (P1_3, P1_5-P1_7, P15_0) in 1.8 V mode: the SE run profile's vdd-ioflex, the SDK default, set here
+ *  - ADC12_0 for the PMIC AMUX on P0_4 (ANA_S4) only: its default group is P0_0-P0_5 and would take the SE-UART
+ *    (P0_0 / P0_1, the dock's programming port) and XSHUTDN (P0_5).
+ *  - Order version 7 (hub #325, 12-26): camera inputs and every unused ball pulled down, MCLK pin at the lowest drive
+ *    (2 mA, slow edge), PSRAM pins on OSPI0 set C at 2 mA slow (the setting that worked on the SK-B1, hub #307).
+ *  - Flex pins (P1_3, P1_5-P1_7, P15_0; one switch for the whole bank) in 1.8 V mode: the SE run profile's vdd-ioflex, the SDK default, set here
  *    explicitly (applied by the SE service at PRE_KERNEL_1, before any driver touches the pins).
  */
 
+#include <zephyr/dt-bindings/misc/alif_aipm_common.h>
+
 &aipm_run_default {
-	vdd-ioflex = <1>;  /* IOFLEX_LEVEL_1V8 (aipm.h: 0 = 3.3 V, 1 = 1.8 V) */
+	vdd-ioflex = <ALIF_IOFLEX_LEVEL_1V8>;
+};
+
+/ {
+	/* applied by src/earclip.c */
+	earclip_idle_pins: earclip-idle-pins {
+		compatible = "vuebuds,pin-group";
+		pinctrl-0 = <&earclip_idle>;
+		pinctrl-names = "default";
+	};
+
+	/* applied by src/earclip_psram.c */
+	earclip_psram_pins: earclip-psram-pins {
+		compatible = "vuebuds,pin-group";
+		pinctrl-0 = <&earclip_psram>;
+		pinctrl-names = "default";
+		clocks = <&clockctrl ALIF_OSPI_CLK>;
+	};
+};
+
+/* The camera port: same pins as pinctrl_lpcam on the SK-B1, inputs pulled down (they float when the front board is
+ * unplugged or the sensor is in reset), MCLK at the lowest drive (it runs over the bridge flex without a ground plane). */
+&pinctrl_lpcam {
+	/delete-node/ group0;
+
+	earclip_cam_in {
+		pinmux = <PIN_P0_6__LPCAM_VSYNC_B>, <PIN_P2_0__LPCAM_HSYNC_B>, <PIN_P2_1__LPCAM_PCLK_B>,
+			 <PIN_P4_0__LPCAM_D0_A>, <PIN_P4_1__LPCAM_D1_A>, <PIN_P4_2__LPCAM_D2_A>,
+			 <PIN_P4_3__LPCAM_D3_A>, <PIN_P4_4__LPCAM_D4_A>, <PIN_P4_5__LPCAM_D5_A>,
+			 <PIN_P4_6__LPCAM_D6_A>, <PIN_P4_7__LPCAM_D7_A>;
+		read-enable = <0x1>;
+		driver-state-control = <2>;
+	};
+
+	earclip_cam_mclk {
+		pinmux = <PIN_P2_3__LPCAM_XVCLK_B>;
+		drive-strength = <2>;
+		slew-rate = <0>;
+	};
 };
 
 &pinctrl {
@@ -31,8 +74,7 @@
 	};
 	earclip_lpgpio_in: earclip_lpgpio_in {
 		group0 {
-			/* P15_0 MIC_WAKE (NC pad), P15_1 IMU_INT1. driver-state-control 2 = pull-down (enum order of
-			 * alif,pinctrl.yaml: 0 high-Z, 1 pull-up, 2 pull-down, 3 repeater; its text prints "0" twice). */
+			/* P15_0 MIC_WAKE (NC pad), P15_1 IMU_INT1; driver-state-control 2 = pull-down */
 			pinmux = <PIN_P15_0__LPGPIO>, <PIN_P15_1__LPGPIO>;
 			read-enable = <0x1>;
 			driver-state-control = <2>;
@@ -49,6 +91,48 @@
 			/* P3_4 CAM_TRIG, P3_5 CAM_INT, P3_6 IMU_INT2 (inputs), P3_7 AMP_EN (earclip.c: output low) */
 			pinmux = <PIN_P3_4__GPIO>, <PIN_P3_5__GPIO>, <PIN_P3_6__GPIO>, <PIN_P3_7__GPIO>;
 			read-enable = <0x1>;
+			driver-state-control = <2>;
+		};
+	};
+	earclip_idle: earclip_idle {
+		/* the 33 balls with no net (final-2026-12-25/1_core_connections.md "Balls not used"): input off, pull-down */
+		group0 {
+			pinmux = <PIN_P0_2__GPIO>, <PIN_P0_3__GPIO>, <PIN_P1_1__GPIO>, <PIN_P1_2__GPIO>, <PIN_P1_4__GPIO>,
+				 <PIN_P2_5__GPIO>, <PIN_P3_1__GPIO>, <PIN_P3_2__GPIO>, <PIN_P3_3__GPIO>,
+				 <PIN_P5_0__GPIO>, <PIN_P5_1__GPIO>, <PIN_P5_2__GPIO>, <PIN_P5_3__GPIO>, <PIN_P5_4__GPIO>,
+				 <PIN_P5_6__GPIO>, <PIN_P6_4__GPIO>, <PIN_P6_5__GPIO>, <PIN_P6_6__GPIO>, <PIN_P6_7__GPIO>,
+				 <PIN_P7_1__GPIO>, <PIN_P7_3__GPIO>, <PIN_P7_4__GPIO>, <PIN_P7_5__GPIO>, <PIN_P7_6__GPIO>,
+				 <PIN_P7_7__GPIO>, <PIN_P8_0__GPIO>, <PIN_P8_1__GPIO>, <PIN_P8_2__GPIO>, <PIN_P8_3__GPIO>,
+				 <PIN_P8_4__GPIO>, <PIN_P8_5__GPIO>, <PIN_P8_6__GPIO>, <PIN_P8_7__GPIO>;
+			read-enable = <0x0>;
+			driver-state-control = <2>;
+		};
+		/* no driver yet: I2S to the amplifier (P1_5-P1_7), PDM clock and data (P5_5 / P5_7) */
+		group1 {
+			pinmux = <PIN_P1_5__GPIO>, <PIN_P1_6__GPIO>, <PIN_P1_7__GPIO>, <PIN_P5_5__GPIO>, <PIN_P5_7__GPIO>;
+			read-enable = <0x1>;
+			driver-state-control = <2>;
+		};
+		/* PMU nIRQ: open drain with 100k to +1V8 on the base, so no pull-down */
+		group2 {
+			pinmux = <PIN_P2_4__GPIO>;
+			read-enable = <0x1>;
+		};
+	};
+	earclip_psram: earclip_psram {
+		group0 {
+			pinmux = <PIN_P7_0__OSPI0_SCLK_C>, <PIN_P7_2__OSPI0_SS0_C>;
+			read-enable = <0x0>;
+			drive-strength = <2>;
+			slew-rate = <0>;
+		};
+		group1 {
+			pinmux = <PIN_P6_0__OSPI0_D0_C>, <PIN_P6_1__OSPI0_D1_C>, <PIN_P6_2__OSPI0_D2_C>,
+				 <PIN_P6_3__OSPI0_D3_C>;
+			read-enable = <0x1>;
+			driver-state-control = <2>;
+			drive-strength = <2>;
+			slew-rate = <0>;
 		};
 	};
 	earclip_amux: earclip_amux {
@@ -77,6 +161,15 @@
 	pinctrl-names = "default";
 };
 
+/* their default groups take whole ports without pulls; nothing here uses P4 / P5 as GPIO */
+&gpio4 {
+	status = "disabled";
+};
+
+&gpio5 {
+	status = "disabled";
+};
+
 &adc0 {
 	status = "okay";
 	pinctrl-0 = <&earclip_amux>;
@@ -92,6 +185,13 @@
  * (no CONFIG_DISPLAY), so this only makes sure it never is. */
 &cdc200 {
 	status = "disabled";
+};
+
+/* SDA / SCL have 4.7k pull-ups on the base board: without the SK-B1 group's internal pull-down. */
+&pinctrl_i2c1 {
+	group0 {
+		driver-state-control = <0>;
+	};
 };
 
 /* i2c1's "sleep" group puts P7_2 / P7_3 in GPIO mode; P7_2 is the PSRAM CE# here. No PM is used. */

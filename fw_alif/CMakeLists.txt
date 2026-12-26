@@ -55,7 +55,7 @@ target_compile_definitions(app PRIVATE
 )
 if(CAM_BOARD STREQUAL "EARCLIP")
   target_compile_definitions(app PRIVATE BOARD_EARCLIP)
-  target_sources(app PRIVATE src/earclip.c)
+  target_sources(app PRIVATE src/earclip.c src/earclip_psram.c)
 endif()
 
 # Alif headers first; the shared files find their own headers (psram.h, timesync.h, camera.h, ...) next to them.

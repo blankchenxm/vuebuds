@@ -3,41 +3,31 @@
 每个阶段(每个合并进 `main` 的 PR)在这里追加一条,**最新的在最上面**。格式见 `CLAUDE.md` 的"开发日志"一节。
 设计和 TODO 见 Obsidian 笔记 `Vuebuds Hm0360迁移对比.md`。
 
-## 2026-12-24 · fw_alif 加耳夹板编译选项：自己的引脚、PMIC 上电顺序、充电、底座轮询、音量上限（PR #93，hub #325）
+## 2026-12-26 · fw_alif 加耳夹板编译选项：自己的引脚、上电顺序、充电、底座轮询、PSRAM 开机检查（PR #93，hub #325）
 
-- **阶段**：耳夹板固件准备（hub #325 A 组），板子还没到，**全部没上板**
+- **阶段**：耳夹板固件准备（hub #325 A 组 + 下单版本 7 的七条要求），板子还没到，**全部没上板**
 - **改了什么**：
-  - `fw_alif/CMakeLists.txt`：`-DCAM_BOARD=SK_B1|EARCLIP`（默认 SK_B1）。EARCLIP 加 `boards/earclip.overlay`、`earclip.conf`、`src/earclip.c`，定义 `BOARD_EARCLIP`。
-  - `fw_alif/src/board.h`（新）：XSHUTDOWN / XSLEEP 的引脚。SK-B1 是 P15_1（lpgpio）和 P1_3；耳夹板是 P0_5（gpio0）和 P1_3。
-  - `fw_alif/boards/earclip.overlay`（新）：
-    - gpio0 只取 P0_5（默认组会占 SE-UART 和 SWDCLK）；
-    - P15_1（IMU INT1）、P15_0、P3_0 设成输入、下拉；
-    - 关掉 UART2（P1_6 / P1_7 = I2S）、AHI 调试 UART（P3_6 = IMU INT2）、CAM_ENBUF、显示控制器、LED、按键；
-    - adc0 只取 P0_4（AMUX）；
-    - i2c1 去掉 sleep 组（会把 P7_2 = PSRAM CE# 切成 GPIO）；
-    - `vdd-ioflex` 显式设 1.8 V（SDK 默认值）。
-  - `fw_alif/src/earclip.c / .h`（新），MAX77650A，I2C1 0x48：
-    - 开机先把 XSHUTDN 和 AMP_EN 拉低；
-    - 核对是 A 版（不是就一个寄存器都不写）；
-    - +2V8 每步 50 mV 降到 2.8 V 并读回，之后才放开相机复位；+1V8 只读；PMIC GPIO 推挽输出低；
-    - 充电先写 VSYS_REG 4.40 V、再写 CV 4.20 V，30 mA、定时 5 h、开热敏电阻，全部读回对才允许充电；
-    - 每 1 s 轮询底座：放上去重写 ICHGIN_LIM 190 mA、CHG_EN 1，拿下来 CHG_EN 0，在底座上时每次核对 CV；
-    - `earclipBatteryMv()`（AMUX → ADC，满量程是假设值）；`earclipSpeakerClampDbfs()`（默认 −9、上限 −6、3.6 V 以下 −12、3.4 V 以下静音）。
-  - `fw_alif/src/camera_alif.c`：引脚改用 `board.h`；耳夹板上 +2V8 没到 2.8 V 时不放开 XSHUTDN；启动日志写板名和引脚。
-  - `fw_alif/src/main.c`：`holdEnbufLow()`（P3_2）只在 SK-B1 上做。`fw_alif/README.md` 加"Ear clip"一节，有引脚差异表。
-- **行为差异**（和改之前比）：
-  - SK-B1 版：相机那行启动日志多了板名（"SK-B1: XSHUTDOWN P15_1"），其他不变（引脚宏的值和原来一样）。
-  - EARCLIP 是新的编译选项，原来没有。`fw_nrf5340` 没改。
-- **为什么**：hub #325（板子会话 12-24 付款前审查的 "For the firmware" 一节）：耳夹板要有自己的板级文件，相机复位在 P0_5，P15_1 是 IMU 输出，不能驱动；+2V8 先到 2.8 V 再放开 XSHUTDN；充电数值；音量上限；PMIC 中断叫不醒 STOP，只能轮询底座。
+  - `fw_alif/CMakeLists.txt`：`-DCAM_BOARD=SK_B1|EARCLIP`（默认 SK_B1）。EARCLIP 加 `boards/earclip.overlay`、`earclip.conf`、`src/earclip.c`、`src/earclip_psram.c`。
+  - `fw_alif/src/board.h`（新）：XSHUTDOWN / XSLEEP 引脚。SK-B1 是 P15_1 和 P1_3；耳夹板是 P0_5 和 P1_3。
+  - `fw_alif/boards/earclip.overlay`（新）：P15_1（IMU 输出）只做输入；关掉会占耳夹板引脚的 SK-B1 节点（UART2、AHI UART、显示控制器、i2c1 的 sleep 组等）；
+    相机输入脚和 33 个没用到的脚加下拉；MCLK 脚 2 mA、慢边沿；PSRAM 六个脚 2 mA、慢边沿。
+  - `fw_alif/src/earclip.c`（新），MAX77650A：+2V8 先降到 2.8 V 并读回；+1V8 不超过 1.85 V；PMIC GPIO 输出低；充电配置读回全对才充；每 1 s 轮询底座；
+    电池电压读取和喇叭音量限幅（还没有音频代码调用）。
+  - `fw_alif/src/earclip_psram.c`（新）：开机发复位命令、读 ID、10 MHz 单线读写 768 B，只报告结果；环仍在片内 RAM。寄存器用法来自 `test/alif-psram-ospi0c`（在 SK-B1 上单线 0 错）。
+  - `fw_alif/src/camera_alif.c`：引脚用 `board.h`；耳夹板的相机复位改成 XSLEEP 低 → XSHUTDN 高 → 1 ms → XSLEEP 高，+2V8 没到 2.8 V 就不放开。
+  - `fw_alif/src/main.c`：`holdEnbufLow()`（P3_2）只在 SK-B1 上做。`fw_alif/README.md` 加"Ear clip"一节（引脚表、上电顺序、首板要量的项目）。
+- **行为差异**：SK-B1 版只有相机那行启动日志多了板名；EARCLIP 是新选项；`fw_nrf5340` 没改。
+- **为什么**：hub #325。相机复位顺序：前板把 XSLEEP 上拉了，不先拉低就满足不了模组要求的 ≥ 400 µs。
 - **验证**：
-  - 只做了编译：SK_B1 和 EARCLIP 都 0 警告；FLASH 214 060 / 218 540 B。
-  - 用编译出来的设备树逐个核对了已启用节点占的引脚：耳夹板版里没有节点再去驱动 P15_1、P3_6、P1_5–P1_7、P0_0 / P0_1 / P0_7。
-  - 没上板，没量任何电压。
+  - 只做了编译：SK_B1 和 EARCLIP 都 0 警告，FLASH 214 060 / 219 696 B。
+  - SK-B1 版编译出来的设备树和配置，和板子上现在跑的那版（`fw_alif_v3Ld3`）逐字相同。
+  - 从耳夹板版的设备树逐脚查了全部 74 个 GPIO：没有一个脚被两个节点占；33 个没用到的脚都是下拉；SE-UART、SWD、复位脚没有动。
+    这样查出 SK-B1 默认组给 I2C 两根线加了内部下拉（和板上 4.7k 上拉相反），耳夹板版已去掉。
 - **遗留 / 下一步**：
-  - ADC 满量程、AMUX 稳定时间没核实；
-  - 看门狗复位能不能自己起来要靠 hub #325 B 组实测（读文档答不了）；
-  - 190 mA 对 D3 没余量、JEITA 默认 CV 3.6 V（35 °C 以上只充到 3.6 V），已在 #325 提出，等定；
-  - I2S、PDM、IMU 的驱动没写。
+  - 等 Xiaomeng 定：充电那组数值（现在按板子会话的建议写）；喇叭上限（现在 −9 / −6 dBFS，板子 12-25 的审查要约 −13 dBFS）。
+  - SK-B1 版要上板确认和原来一样，之后才合并（和 hub #325 B 组一起，等她放行）。
+  - 没核实：ADC 满量程、AMUX 稳定时间、传感器输出驱动哪一档更慢（手册没写）。
+  - 没写：I2S、PDM、IMU 驱动，PSRAM 上的环，PMIC 软件关机。
 
 ## 2026-12-17 · Alif 两块板走通 V3 硬件流程：经桥对时（INTERFACES D3）、同一时刻拍、按时间取图，蓝牙卡死查到原因并能自己恢复（PR #92，hub #307）
 
