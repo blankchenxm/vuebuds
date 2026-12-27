@@ -159,3 +159,8 @@ To measure on the first boards (order version 7), and what each needs from the f
 | Radio range with the camera running | stream against the same link with the camera asleep: exist |
 | VSYS during loud sound | an I2S test tone at a set level: **not written** (no audio code); a scope on VSYS |
 | also: cell surface against the PCB thermistor while charging | none (the thermistor sits on the PCB, near the PMIC) |
+| also: does a hung B1 come back after a watchdog reset? **Not verified** (Xiaomeng 12-26: no test on the SK-B1; on the first boards it is her choice) | a watchdog and a deliberate hang: **not written** |
+
+Why the last one matters: the ear clip has no reset key, and putting a clip that is on into the dock does not restart it. A hung B1 needs
+TP15 to TP16 shorted for about 16 s, an empty cell, or the SE-UART. The documents do not say that a watchdog reset recovers the B1, and
+`NVIC_SystemReset` left the core and the debug port dead on the SK-B1 (hub #307), so do not count on it.
