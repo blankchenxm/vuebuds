@@ -204,7 +204,8 @@ static void ldoLimit(void)
 	printk("[earclip] +1V8 LDO %u -> %u mV (limit 1850)\n", 1350 + (125 * boot) / 10, 1350 + (125 * (a & 0x7f)) / 10);
 }
 
-/* [PG] baseline step J and 5.1: VSYS_REG before CHG_CV and CHG_CV_JEITA. CHG_EN is set by the dock poll. */
+/* [PG] baseline step J and 5.1: VSYS_REG before CHG_CV and CHG_CV_JEITA. CHG_EN is set by the dock poll.
+ * Values: decided by Xiaomeng 12-26 (hub #325, STATUS D23), as the board session proposed. */
 static bool chargerSetup(void)
 {
 	uint8_t d = 0, i = 0;
@@ -216,7 +217,7 @@ static bool chargerSetup(void)
 	err |= wrCheck(REG_CNFG_CHG_F, (CHG_CC_JEITA_22MA5 << 2) | BIT(1));  // THM_EN = 1
 	err |= rd(REG_CNFG_CHG_I, &i);
 	err |= wrCheck(REG_CNFG_CHG_I, (i & 0xf0) | MUX_SEL_OFF);  // AMUX off when not measuring ([PG] p.31)
-	printk("[earclip] charger (values not confirmed yet, hub #325): VSYS 4.40 V, CV 4.20 V, 30 mA, 7 h; cool / warm 4.10 V, "
+	printk("[earclip] charger: VSYS 4.40 V, CV 4.20 V, 30 mA, 7 h; cool / warm 4.10 V, "
 	       "22.5 mA; input 95 mA -> %s\n", err ? "FAILED, charger stays off" : "ok");
 	return !err;
 }
@@ -354,17 +355,16 @@ int earclipBatteryMv(void)
 
 int earclipSpeakerLimitDbfs(int cellMv)
 {
-	// [R2] R2-05: at 9 dB amplifier gain -9 dBFS is about 0.2 W / 60 mA, -6 dBFS about 0.4 W / 120 mA from a
-	// 70 mAh cell; mute below about 3.4 V (the sag can reach the PMIC UVLO, which then stays off until docked).
-	// The -12 dBFS step below 3.6 V is this firmware's own; the board session agreed (hub #325, 12-24), Xiaomeng not yet.
+	// Cap -13 dBFS, -12 below 3.6 V, mute below 3.4 V: Xiaomeng 12-26 (hub #325, STATUS D23). No step may exceed the cap.
+	// [R2] R2-05: the mute, because the sag can reach the PMIC UVLO, which then stays off until docked.
 	if (cellMv < 0) {
-		return SPK_DEFAULT_DBFS;  // unknown: no more than the default
+		return MIN(SPK_DEFAULT_DBFS, SPK_MAX_DBFS);  // unknown: no more than the default
 	}
 	if (cellMv < SPK_MUTE_MV) {
 		return SPK_MUTED;
 	}
 	if (cellMv < SPK_LOW_CELL_MV) {
-		return SPK_LOW_CELL_DBFS;
+		return MIN(SPK_LOW_CELL_DBFS, SPK_MAX_DBFS);
 	}
 	return SPK_MAX_DBFS;
 }

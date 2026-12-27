@@ -134,15 +134,16 @@ Power-up order (`src/earclip.c`, comments give the document for each number):
 2. XSHUTDN low, AMP_EN low. MAX77650A check (DIDM 0, CID 0x3; anything else: nothing written, the camera stays in reset).
 3. First PMIC write: +2V8 ramped 3.3 -> 2.8 V in 50 mV steps, read back.
 4. +1V8 (LDO) never above 1.85 V (lowered if it reads higher); PMIC GPIO push-pull low.
-5. Charger. **Values not confirmed by Xiaomeng yet** (hub #325, the board session's proposal): VSYS_REG 4.40 V, CHG_CV 4.20 V,
+5. Charger, values decided by Xiaomeng 12-26 (hub #325, STATUS D23): VSYS_REG 4.40 V, CHG_CV 4.20 V,
    30 mA, timer 7 h; cool / warm cell 4.10 V and 22.5 mA; thermistor on; input limit always 95 mA. Read back, else no charging.
 6. Unused balls pulled down; PSRAM reset command, ID, slow check.
 7. Dock polled every 1 s: docked = CHG_EN 1 (only if the configuration reads back right), undocked = CHG_EN 0.
 8. Camera, when it is probed or started: XSLEEP low -> XSHUTDN high -> 1 ms (>= 400 us needed) -> XSLEEP high -> 1 ms -> I2C.
    Only if step 3 read back 2.8 V.
 
-Speaker: `earclipSpeakerClampDbfs()` (-9 dBFS default, -6 max, -12 below 3.6 V, mute below 3.4 V); there is no audio output yet.
-**Open**: the board review of 12-25 asks for about -13 dBFS so that even the peak stays inside the cell's 0.14 A.
+Speaker: `earclipSpeakerClampDbfs()` (cap and default -13 dBFS, mute below 3.4 V: Xiaomeng 12-26, hub #325); there is no
+audio output yet. The -12 dBFS step below 3.6 V stays in the code but the cap wins. Raising the cap: only after VSYS during loud sound is
+measured on the first boards, and only on her word.
 Cell voltage: `earclipBatteryMv()`; the ADC scale is an assumption until compared with a meter.
 Picture errors on the parallel bus: MCLK is already at the lowest drive. The sensor's own output drive can be set too, but its data
 sheet does not say which setting is slower (ask Himax or measure PCLK / D5 / D7 with a scope), so the firmware leaves the default.
